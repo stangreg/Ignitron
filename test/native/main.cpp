@@ -554,30 +554,43 @@ public:
     int bleServerStarts = 0;
     int classicStarts = 0;
     int disconnects = 0;
+    int scans = 0;
+    int connectionStarts = 0;
     bool failWrites = false;
+    bool scanRestart = false;
+    bool scanning = false;
+    bool found = false;
+    bool requestAmpName = false;
+    SparkConnectionAttempt::State connectionResult = SparkConnectionAttempt::IDLE;
     vector<ByteVector> sent;
+    ByteVector classicBytes;
+    size_t classicPosition = 0;
 
-    bool isConnectionFound() const override { return false; }
+    bool isConnectionFound() const override { return found; }
     bool isAmpConnected() const override { return connected; }
     bool isAppConnected() const override { return connected; }
-    bool takeAmpNameRequest() override { return false; }
-    bool takeScanRestartRequest() override { return false; }
-    bool startConnection() override { return true; }
-    SparkConnectionAttempt::State takeConnectionResult() override { return SparkConnectionAttempt::IDLE; }
+    bool takeAmpNameRequest() override { bool value = requestAmpName; requestAmpName = false; return value; }
+    bool takeScanRestartRequest() override { bool value = scanRestart; scanRestart = false; return value; }
+    bool startConnection() override { ++connectionStarts; return true; }
+    SparkConnectionAttempt::State takeConnectionResult() override {
+        const auto value = connectionResult;
+        connectionResult = SparkConnectionAttempt::IDLE;
+        return value;
+    }
     bool writeToAmp(ByteVector &data, bool) override {
         if (failWrites) return false;
         sent.push_back(data);
         return true;
     }
     void initAmpClient() override { ++bleClientStarts; }
-    void startScan() override {}
-    bool isScanning() const override { return false; }
+    void startScan() override { ++scans; scanning = true; }
+    bool isScanning() const override { return scanning; }
     void startServer(BTMode mode) override {
         if (mode == BT_MODE_BLE) ++bleServerStarts;
         else if (mode == BT_MODE_SERIAL) ++classicStarts;
     }
-    bool byteAvailable() override { return false; }
-    byte readByte() override { return 0; }
+    bool byteAvailable() override { return classicPosition < classicBytes.size(); }
+    byte readByte() override { return classicBytes[classicPosition++]; }
     void setAmpMessageSize(int) override {}
     void notifyClients(const vector<CmdData> &messages) override {
         for (const auto &message : messages) sent.push_back(message.data);
@@ -630,6 +643,28 @@ private:
     SparkInputQueue queue;
 };
 
+#if defined(ENABLE_BATTERY_STATUS_INDICATOR) && BATTERY_TYPE == BATTERY_TYPE_AMP
+static void testBatteryMonitor() {
+    SparkBatteryMonitor battery;
+    FakePlatform platform;
+    SparkStatus status;
+    check(battery.shouldPollAmp(1) && !battery.shouldPollAmp(60001) &&
+              battery.shouldPollAmp(60002),
+          "amp battery polling preserves the strict interval");
+    battery.reset();
+    check(battery.shouldPollAmp(100), "battery polling resumes immediately after reset");
+    status.ampBatteryLevel() = static_cast<int>(BATTERY_MIN_LEVEL);
+    battery.update(platform, status);
+    check(battery.level() == BATTERY_LEVEL_0, "low amp battery is displayed as empty");
+    status.ampBatteryLevel() = static_cast<int>(BATTERY_MAX_LEVEL);
+    battery.update(platform, status);
+    check(battery.level() == BATTERY_LEVEL_3, "high amp battery is displayed as full");
+    status.ampBatteryChargingStatus() = BATTERY_CHARGING_STATUS_CHARGING;
+    battery.update(platform, status);
+    check(battery.level() == BATTERY_LEVEL_CHARGING, "charging overrides battery level");
+}
+#endif
+
 static void testApplicationWithFakePlatform() {
     std::ifstream input("data/DookieSoundGreenDay.json");
     std::ostringstream contents;
@@ -658,7 +693,9 @@ static void testApplicationWithFakePlatform() {
         transport.failWrites = false;
         check(app.getCurrentPresetNum() && transport.sent.size() == sentBeforeFailure + 1,
               "a later command can be sent after a write failure");
-        const Preset preset = app.presetControl().getPreset(1, 1);
+        JsonDocument presetDocument;
+        check(!deserializeJson(presetDocument, contents.str()), "preset fixture parses");
+        const Preset preset = SparkPresetJson::decode(presetDocument, contents.str());
         SparkMessage encoder;
         check(encoder.changePreset(preset, DIR_TO_SPARK, 1).size() > 1,
               "the preset fixture produces multiple command blocks");
@@ -682,6 +719,26 @@ static void testApplicationWithFakePlatform() {
         check(transport.sent.size() == sentBeforeAck && app.getFirmwareVersion() &&
                   transport.sent.size() == sentBeforeAck + 1,
               "late acknowledgments cannot resume discarded commands, and new commands work");
+        check(app.changePreset(preset), "another multi-block preset command starts");
+        const byte successfulSequence = transport.sent.back()[18];
+        const vector<CmdData> presetBlocks = encoder.changePreset(preset, DIR_TO_SPARK, successfulSequence);
+        const size_t firstPresetBlock = transport.sent.size() - 1;
+        check(app.getSerialNumber(), "a request can be queued behind a preset change");
+        for (size_t block = 1; block < presetBlocks.size(); ++block) {
+            ByteVector ack = protocolFrame(successfulSequence, 0x05, 0x01, {});
+            app.processSparkData(ack);
+            check(transport.sent.size() == firstPresetBlock + block + 1 &&
+                      transport.sent.back() == presetBlocks[block].data,
+                  "intermediate acknowledgments send preset blocks in order");
+        }
+        ByteVector finalAck = protocolFrame(successfulSequence, 0x04, 0x01, {});
+        app.processSparkData(finalAck);
+        const vector<CmdData> queuedSerial = encoder.getSerialNumber(successfulSequence + 1);
+        const vector<CmdData> presetFollowup = encoder.changeHardwarePreset(successfulSequence + 2, 128);
+        check(transport.sent.size() == firstPresetBlock + presetBlocks.size() + 2 &&
+                  transport.sent[firstPresetBlock + presetBlocks.size()] == queuedSerial[0].data &&
+                  transport.sent.back() == presetFollowup[0].data,
+              "final preset ACK preserves queued-request and preset-followup order");
         transport.connected = false;
         const int bank = app.presetControl().pendingBank();
         app.changeBank(true);
@@ -693,6 +750,12 @@ static void testApplicationWithFakePlatform() {
         check(std::fabs(app.status().noteOffset() - 0.5f) < 0.0001f,
               "the real application applies an incoming protocol event");
         app.switchSubMode(SUB_MODE_LOOPER);
+        const string firstKeyboard = app.currentKeyboard().mappingName;
+        app.nextKeyboard();
+        const string secondKeyboard = app.currentKeyboard().mappingName;
+        app.nextKeyboard();
+        check(firstKeyboard != secondKeyboard && app.currentKeyboard().mappingName == firstKeyboard,
+              "keyboard selection cycles through the available mappings");
         keyboardKeyDefinition key = {1, 'a', 0x81, 1, "a"};
         app.sendButtonPressAsKeyboard(key);
         check(platform.keyboardStarts == 1 &&
@@ -730,11 +793,112 @@ static void testApplicationWithFakePlatform() {
         ByteVector request = message.getSerialNumber(8)[0].data;
         app.processSparkData(request);
         check(!transport.sent.empty(), "AMP requests are answered through the transport");
+        if (mode == BT_MODE_SERIAL) {
+            transport.sent.clear();
+            transport.classicBytes = request;
+            app.checkForUpdates();
+            const ByteVector expected = message.sendSerialNumber(8)[0].data;
+            check(std::find(transport.sent.begin(), transport.sent.end(), expected) != transport.sent.end(),
+                  "Classic bytes are assembled and answered by the application");
+        }
         app.toggleBTMode();
         check(platform.restarts == 1 &&
                   storage.files["/config/BTMode.config"] ==
                       std::to_string(mode == BT_MODE_BLE ? BT_MODE_SERIAL : BT_MODE_BLE),
               "switching AMP transport persists the selection and requests restart");
+    }
+
+    {
+        MemoryPresetStorage settings;
+        settings.files["/one.json"] = contents.str();
+        settings.files["/PresetList.txt"] = "one.json\n";
+        settings.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        settings.files["/config/SparkMode.config"] = "invalid";
+        settings.files["/config/BTMode.config"] = "invalid";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, settings);
+        check(app.init(SPARK_MODE_AMP) == SPARK_MODE_AMP && transport.bleServerStarts == 1,
+              "invalid saved modes retain boot operation mode and default to BLE");
+        settings.failWritePath = "/config/BTMode.config";
+        settings.failures = 1;
+        app.toggleBTMode();
+        check(platform.restarts == 0 && app.currentBTMode() == BT_MODE_BLE,
+              "failed Bluetooth-mode persistence cancels the restart");
+    }
+    {
+        MemoryPresetStorage settings;
+        settings.files["/one.json"] = contents.str();
+        settings.files["/PresetList.txt"] = "one.json\n";
+        settings.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        settings.files["/config/SparkMode.config"] = std::to_string(SPARK_MODE_KEYBOARD);
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, settings);
+        check(app.init(SPARK_MODE_APP) == SPARK_MODE_KEYBOARD &&
+                  platform.keyboardInits == 1 && !platform.stoppedAfterInit &&
+                  transport.bleClientStarts == 0 && transport.bleServerStarts == 0 &&
+                  transport.classicStarts == 0,
+              "saved keyboard mode starts only the independent keyboard");
+    }
+    {
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        MemoryPresetStorage settings;
+        settings.files["/one.json"] = contents.str();
+        settings.files["/PresetList.txt"] = "one.json\n";
+        settings.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        SparkDataControl app(transport, platform, incoming, settings);
+        app.init(SPARK_MODE_APP);
+        transport.connected = false;
+        transport.scanRestart = true;
+        check(!app.checkBLEConnection() && transport.scans == 1,
+              "a stopped scan is restarted after a reconnect request");
+        transport.found = true;
+        check(!app.checkBLEConnection() && transport.connectionStarts == 1,
+              "discovered amps start a connection attempt");
+        transport.connected = true;
+        transport.requestAmpName = true;
+        check(app.checkBLEConnection() && !transport.sent.empty(),
+              "a connected amp name request sends a command");
+        JsonDocument presetDocument;
+        check(!deserializeJson(presetDocument, contents.str()), "preset fixture parses");
+        const Preset preset = SparkPresetJson::decode(presetDocument, contents.str());
+        nativeMillis = 100;
+        check(app.changePreset(preset), "preset command starts before timeout");
+        nativeMillis = 10100;
+        app.checkForUpdates();
+        check(transport.disconnects == 1, "an acknowledgment timeout still disconnects");
+        nativeMillis = 0;
+    }
+    {
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        MemoryPresetStorage settings;
+        settings.files["/one.json"] = contents.str();
+        settings.files["/PresetList.txt"] = "one.json\n";
+        settings.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        SparkDataControl app(transport, platform, incoming, settings);
+        app.init(SPARK_MODE_APP);
+        SparkMessage message;
+        ByteVector serial = message.sendSerialNumber(13)[0].data;
+        app.processSparkData(serial);
+        check(!transport.sent.empty() && transport.sent.back() == message.getAmpName(1)[0].data,
+              "a serial response requests the amp name");
+        ByteVector ampName = protocolFrame(14, 0x03, 0x11,
+                                          {7, 0xA7, 'S', 'p', 'a', 'r', 'k', ' ', '2'});
+        app.processSparkData(ampName);
+        check(app.presetControl().numberOfHWBanks() == 2 &&
+                  transport.sent.back() == message.getHWChecksumsExtended(2)[0].data,
+              "a Spark 2 name configures preset banks and requests extended checksums");
+        ByteVector looperStatus = protocolFrame(15, 0x03, 0x78, {120, 4, 4, 3, 0xC2, 0xC2});
+        app.processSparkData(looperStatus);
+        check(app.looperControl().loopCount() == 3 && app.looperControl().isRecAvailable(),
+              "looper status responses update the owned looper state");
     }
 }
 
@@ -1314,6 +1478,9 @@ int main() {
     testButtonAdapter();
     testDisplayEvents();
     testApplicationWithFakePlatform();
+#if defined(ENABLE_BATTERY_STATUS_INDICATOR) && BATTERY_TYPE == BATTERY_TYPE_AMP
+    testBatteryMonitor();
+#endif
     testCommandQueue();
     testSession();
     testBankNavigation();

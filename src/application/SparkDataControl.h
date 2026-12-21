@@ -23,7 +23,10 @@
 
 #include "preset/SparkPresetRepository.h"
 #include "preset/SparkPresetControl.h"
-#include "../protocol/SparkSession.h"
+#include "SparkCommunication.h"
+#include "SparkConnectionControl.h"
+#include "SparkModeSettings.h"
+#include "SparkBatteryMonitor.h"
 #include "SparkButtonEvent.h"
 
 #include "../shared/SparkTypes.h"
@@ -78,43 +81,34 @@ public:
     bool toggleSubMode();
     bool toggleLooperAppMode();
 
-    uint8_t lastKeyboardButtonPressed() const { return lastKeyboardButtonPressed_; }
-    const string &lastKeyboardButtonPressedString() const { return lastKeyboardButtonPressedString_; }
-    KeyboardMapping &currentKeyboard() const { return keyboardControl->getCurrentKeyboard(); }
-    KeyboardMapping nextKeyboard() {
-        keyboardChanged_ = true;
-        return keyboardControl->getNextKeyboard();
-    }
-
-    KeyboardMapping previousKeyboard() {
-        keyboardChanged_ = true;
-        return keyboardControl->getPreviousKeyboard();
-    }
-
-    void resetKeyboardChangeIndicator() { keyboardChanged_ = false; }
+    uint8_t lastKeyboardButtonPressed() const { return keyboardControl_.lastPressed(); }
+    const string &lastKeyboardButtonPressedString() const { return keyboardControl_.lastPressedString(); }
+    const KeyboardMapping &currentKeyboard() const { return keyboardControl_.getCurrentKeyboard(); }
+    void nextKeyboard() { keyboardControl_.getNextKeyboard(); }
+    void previousKeyboard() { keyboardControl_.getPreviousKeyboard(); }
+    void resetKeyboardChangeIndicator() { keyboardControl_.resetChanged(); }
 
     const bool ampNameReceived() const { return ampNameReceived_; }
 
-    const OperationMode &operationMode() const { return operationMode_; }
-    OperationMode &operationMode() { return operationMode_; }
+    OperationMode operationMode() const { return operationMode_; }
 
-    SparkLooperControl &looperControl() { return looperControl_; }
-    SparkPresetControl &presetControl() { return presetControl_; }
+    const SparkLooperControl &looperControl() const { return looperControl_; }
     const SparkPresetControl &presetControl() const { return presetControl_; }
 
-    bool &isInitBoot() { return isInitBoot_; }
+    bool isInitBoot() const { return isInitBoot_; }
+    void completeInitialBoot() { isInitBoot_ = false; }
 
     const BTMode currentBTMode() const { return currentBTMode_; }
 
 #ifdef ENABLE_BATTERY_STATUS_INDICATOR
-    const BatteryLevel batteryLevel() const { return batteryLevel_; }
+    BatteryLevel batteryLevel() const { return battery_.level(); }
 #endif
 
     // Set/get button mode
-    const SubMode &subMode() const { return subMode_; }
-    SubMode &subMode() { return subMode_; }
+    SubMode subMode() const { return subMode_; }
 
-    bool &keyboardChanged() { return keyboardChanged_; }
+    bool keyboardChanged() const { return keyboardControl_.changed(); }
+    void resetPresetEditResponse() { presetControl_.resetPresetEditResponse(); }
     const SparkStatus &status() const { return statusObject; }
     bool takeVolumeChanged() {
         const bool changed = statusObject.isVolumeChanged();
@@ -157,7 +151,6 @@ public:
     bool switchTuner(bool on);
 
     bool processAction();
-    const SparkStreamReader &getSSR() const { return session_.reader(); }
     // Functions for Looper/Keyboard mode
     void sendButtonPressAsKeyboard(keyboardKeyDefinition key);
     void resetLastKeyboardButtonPressed();
@@ -172,59 +165,40 @@ public:
 private:
     OperationMode operationMode_ = SPARK_MODE_APP;
 
-    SparkTransport &bleControl;
     SparkPlatform &platform_;
-    SparkInputPort &input_;
-    SparkPresetStorage &storage_;
     SparkStatus statusObject;
-    SparkSession session_;
-    SparkPresetControl presetControl_{statusObject, storage_};
-    SparkKeyboardControl *keyboardControl = nullptr;
+    SparkCommunication communication_;
+    SparkConnectionControl connection_;
+    SparkModeSettings modeSettings_;
+    SparkPresetControl presetControl_;
+    SparkKeyboardControl keyboardControl_;
     SparkLooperControl looperControl_;
     SparkLooperCommands looperCommands_{looperControl_};
 
-    // TODO: Put settings into proper config file
-    string btModeFileName = "/config/BTMode.config";
-    string sparkModeFileName = "/config/SparkMode.config";
-
     // Button data
     SubMode subMode_ = SUB_MODE_PRESET;
-    uint8_t lastKeyboardButtonPressed_ = 0;
-    string lastKeyboardButtonPressedString_ = "";
-    bool keyboardChanged_ = false;
 
     bool ampNameReceived_ = false;
-    const unsigned int updateAmpBatteryInterval = 60000; // Update battery status every minute
-    unsigned int lastAmpBatteryUpdate = 0;               // When battery level was last updated
 
     // static LooperSetting *looperSetting_;
 
     // Messages to send to Spark
     vector<CmdData> currentMsg;
-    vector<CmdData> ackMsg;
-    bool customPresetNumberChangePending = false;
 
     // Spark AMP mode
 
     BTMode currentBTMode_ = BT_MODE_BLE;
-    ByteVector currentBTMsg;
     AmpType sparkAmpType = AMP_TYPE_40;
     string sparkAmpName = AMP_NAME_SPARK_40;
-    bool withDelay = false;
     ByteVector checksums;
 
 #ifdef ENABLE_BATTERY_STATUS_INDICATOR
     // Battery level
-    BatteryLevel batteryLevel_ = BATTERY_LEVEL_0;
+    SparkBatteryMonitor battery_;
 #endif
 
     // keep track which HW presets have been read so far
     bool isInitBoot_ = true;
-    byte specialMsgNum = 0xEE;
-
-    bool recoveringInputOverflow_ = false;
-
-    bool sendMessageToBT(ByteVector &msg);
     bool serviceIncoming();
     bool triggerCommand(vector<CmdData> &msg);
     bool sendNextRequest();
@@ -236,14 +210,11 @@ private:
     void readPresetChecksums();
 
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)
-    void handleSendingAck(const tuple<bool, byte, byte> &ack);
     void handleAmpModeRequest();
     void handleAppModeResponse();
     void handleIncomingAck();
 
     // Read in all HW presets
-    void readOpModeFromFile();
-    void readBTModeFromFile();
 
     bool updateLooperSettings();
     void updateLooperCommand(byte lastCommand);

@@ -40,6 +40,9 @@ public:
 
     void updatePendingWithActive();
     void updateActiveWithPendingPreset();
+    void beginPresetChange() { presetChangePending_ = true; }
+    void cancelPresetChange() { presetChangePending_ = false; }
+    bool presetChangePending() const { return presetChangePending_; }
 
     bool readLastPresetFromFile(int &presetNum);
     bool writeCurrentPresetToFile();
@@ -83,6 +86,7 @@ public:
 private:
     // PRESET variables
     SparkPresetSelection selection_;
+    bool presetChangePending_ = false;
     bool allHWPresetsAvailable_ = false;
     const string lastPresetFileNamePrefix = "/LastPreset";
 

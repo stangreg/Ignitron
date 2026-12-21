@@ -208,11 +208,11 @@ enum PresetLedButtonNum {
     INVALID_PRESET_BUTTON_NUM = -1
 };
 
-const string AMP_NAME_SPARK_40 = "Spark 40";
-const string AMP_NAME_SPARK_MINI = "Spark MINI";
-const string AMP_NAME_SPARK_GO = "Spark GO";
-const string AMP_NAME_SPARK_2 = "Spark 2";
-const string AMP_NAME_SPARK_NEO = "Spark NEO";
+constexpr char AMP_NAME_SPARK_40[] = "Spark 40";
+constexpr char AMP_NAME_SPARK_MINI[] = "Spark MINI";
+constexpr char AMP_NAME_SPARK_GO[] = "Spark GO";
+constexpr char AMP_NAME_SPARK_2[] = "Spark 2";
+constexpr char AMP_NAME_SPARK_NEO[] = "Spark NEO";
 
 enum LooperLedID {
     SPK_LOOPER_REC_DUB_LED_ID = 1,

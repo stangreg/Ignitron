@@ -47,6 +47,10 @@ public:
     void resetSetting() { looperSetting_.reset(); }
     void resetStatus();
     void applyCommand(byte command);
+    void applyLoopCount(int count) {
+        loopCount_ = count;
+        if (count > 0) isRecAvailable_ = true;
+    }
     Action playStopAction() const;
     Action recDubAction() const;
     Action undoRedoAction() const;

@@ -115,8 +115,9 @@ void SparkKeyboardControl::init() {
     keyboards.push_back(mapping2);
 }
 
-KeyboardMapping &SparkKeyboardControl::getNextKeyboard() {
+const KeyboardMapping &SparkKeyboardControl::getNextKeyboard() {
 
+    changed_ = true;
     currentKeyboardIndex++;
     if (currentKeyboardIndex == keyboards.size()) {
         currentKeyboardIndex = 0;
@@ -124,8 +125,9 @@ KeyboardMapping &SparkKeyboardControl::getNextKeyboard() {
     return keyboards.at(currentKeyboardIndex);
 }
 
-KeyboardMapping &SparkKeyboardControl::getPreviousKeyboard() {
+const KeyboardMapping &SparkKeyboardControl::getPreviousKeyboard() {
 
+    changed_ = true;
     currentKeyboardIndex--;
     if (currentKeyboardIndex < 0) {
         currentKeyboardIndex = keyboards.size() - 1;
@@ -133,8 +135,21 @@ KeyboardMapping &SparkKeyboardControl::getPreviousKeyboard() {
     return keyboards.at(currentKeyboardIndex);
 }
 
-KeyboardMapping &SparkKeyboardControl::getCurrentKeyboard() {
+const KeyboardMapping &SparkKeyboardControl::getCurrentKeyboard() const {
     return keyboards.at(currentKeyboardIndex);
+}
+
+void SparkKeyboardControl::sendKey(const keyboardKeyDefinition &key, SparkPlatform &platform) {
+    if (!platform.keyboardConnected()) {
+        Serial.println("Keyboard not connected");
+        return;
+    }
+    Serial.printf("Sending button: %d - mod: %d - repeat: %d\n", key.key, key.modifier, key.repeat);
+    if (key.modifier != 0) platform.pressKey(key.modifier);
+    for (uint8_t i = 0; i <= key.repeat; i++) platform.writeKey(key.key);
+    if (key.modifier != 0) platform.releaseKey(key.modifier);
+    lastPressed_ = key.keyUid;
+    lastPressedString_ = key.display;
 }
 
 const keyboardKeyDefinition *SparkKeyboardControl::keyboardKey(const KeyboardMapping &mapping, int button, bool longPress) {

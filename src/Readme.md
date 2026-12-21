@@ -37,13 +37,14 @@ There is a number of custom libraries used on top of the standard ones to use wi
 A (rudimentary and incomplete) doxygen documentation has been created [here](https://github.com/stangreg/Ignitron/blob/main/doxygen/html/index.html).\
 
 The sketch constructs the application and its transport, input, platform and
-storage dependencies. `SparkDataControl` coordinates application state;
-`SparkSession` owns protocol sequencing and produces decoded events, which the
-application applies to its status. Preset and looper controllers own their
-respective state and rules. Preset operations return actions for
-the application to execute. `SparkAmpResponder` builds AMP-mode responses;
-looper command sequencing runs beside looper state and uses a temporary sender
-supplied by the coordinator.
+storage dependencies. `SparkDataControl` coordinates application state.
+`SparkCommunication` owns the protocol session, command sequencing, input
+framing and recovery; `SparkAppResponseHandler` translates decoded responses
+into domain updates and coordinator actions. `SparkConnectionControl` manages
+connection attempts, and `SparkModeSettings` handles persisted modes. Preset,
+looper and keyboard controllers own their respective state and rules.
+`SparkAmpResponder` builds AMP-mode responses; looper command sequencing uses
+a temporary sender supplied by the coordinator.
 
 - `application/` contains the coordinator, status, ports, keyboard and looper
   logic; `application/preset/` groups preset navigation, storage and editing.
@@ -78,7 +79,12 @@ available in APP looper mode.
 | SparkClassicTransport | Implements the Classic Bluetooth app connection. |
 | SparkBLEKeyboard | BLE Keyboard class, inherited from BleKeyboard. Adds start method to enable/disable easily |
 | SparkButtonHandler | Registers hardware buttons and emits application button events. |
-| **SparkDataControl** | **Owns the application status, preset control and looper control, and coordinates data flow.** |
+| **SparkDataControl** | **Owns the application subsystems and coordinates actions and state.** |
+| SparkCommunication | Owns the session and coordinates command delivery, framing, acknowledgments and recovery. |
+| SparkAppResponseHandler | Applies APP response effects and returns follow-up actions. |
+| SparkConnectionControl | Manages transport startup and APP connection attempts. |
+| SparkModeSettings | Reads and writes persisted operating and Bluetooth modes. |
+| SparkBatteryMonitor | Classifies battery status and schedules amp battery polling. |
 | SparkDisplayControl | This controls which information is shown when on the display |
 | SparkHelper | Few helper functions for byte manipulation |
 | SparkLEDControl | Controls the LEDs depending on current status |
@@ -121,7 +127,8 @@ list updates use backup files and a recovery marker; an interrupted update is
 rolled back at startup. Existing preset files are not removed during recovery.
 Incoming data and outgoing commands are bounded; overflow or a 10-second
 multi-block acknowledgment timeout disconnects the Spark peer to resynchronize.
-These limits and timeout require validation with real devices.
+A failed command write discards pending outgoing work without forcing a
+disconnect. These limits and timeout require validation with real devices.
 
 In APP mode, BLE connection and notification setup run in a temporary FreeRTOS
 task so button and display updates can continue while connecting. Incoming

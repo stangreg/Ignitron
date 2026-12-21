@@ -7,44 +7,38 @@
 
 #include "SparkDataControl.h"
 #include "SparkAmpResponder.h"
-#include "SparkModeConfig.h"
+#include "SparkAppResponseHandler.h"
 
 SparkDataControl::SparkDataControl(SparkTransport &transport, SparkPlatform &platform,
                                    SparkInputPort &input, SparkPresetStorage &storage)
-    : bleControl(transport), platform_(platform), input_(input), storage_(storage) {
-    // init();
-    keyboardControl = new SparkKeyboardControl();
-    keyboardControl->init();
-}
+    : platform_(platform), communication_(transport, input), connection_(transport),
+      modeSettings_(storage), presetControl_(statusObject, storage) {}
 
-SparkDataControl::~SparkDataControl() {
-    if (keyboardControl)
-        delete keyboardControl;
-}
+SparkDataControl::~SparkDataControl() {}
 
 OperationMode SparkDataControl::init(OperationMode opModeInput) {
     operationMode_ = opModeInput;
 
-    if (!input_.init()) {
+    if (!communication_.init()) {
         Serial.println("Failed to create Spark message queue mutex");
         abort();
     }
 
     looperControl_.resetTapTempo();
 
-    readOpModeFromFile();
+    modeSettings_.readOperationMode(operationMode_);
     presetControl_.init(operationMode_);
 
     switch (operationMode_) {
     case SPARK_MODE_APP:
         platform_.initKeyboard(true);
-        bleControl.initAmpClient();
+        connection_.startAmpClient();
         DEBUG_PRINTLN("Starting regular check for empty HW presets.");
 
         break;
     case SPARK_MODE_AMP:
-        readBTModeFromFile();
-        bleControl.startServer(currentBTMode_);
+        modeSettings_.readBTMode(currentBTMode_);
+        connection_.startServer(currentBTMode_);
         readPresetChecksums();
         break;
     case SPARK_MODE_KEYBOARD:
@@ -152,8 +146,7 @@ void SparkDataControl::restartESP(bool resetSparkMode) {
     Serial.print("!!! Restarting !!! ");
     if (resetSparkMode) {
         Serial.print("Resetting Spark mode");
-        bool sparkModeFileExists = storage_.exists(sparkModeFileName);
-        if (sparkModeFileExists && !storage_.remove(sparkModeFileName)) {
+        if (!modeSettings_.clearOperationMode()) {
             Serial.println("Failed to remove Spark mode config; restart cancelled.");
             return;
         }
@@ -162,70 +155,9 @@ void SparkDataControl::restartESP(bool resetSparkMode) {
     platform_.restart();
 }
 
-void SparkDataControl::readOpModeFromFile() {
-    OperationMode sparkModeInput;
-    Serial.println("Reading opmode file.");
-    if (!storage_.exists(sparkModeFileName)) {
-        Serial.println("Spark mode config file does not exist.");
-        return;
-    }
-    string line;
-    if (!storage_.read(sparkModeFileName, line)) {
-        Serial.println("Error reading Spark mode file.");
-        return;
-    }
-
-    Serial.printf("OPMode: %s\n", line.c_str());
-
-    if (SparkModeConfig::parseOperationMode(line, sparkModeInput)) {
-        operationMode_ = sparkModeInput;
-        Serial.printf("Reading operation mode from file: %d\n", sparkModeInput);
-    } else if (line.empty() || line[0] != '0') {
-        Serial.println("Invalid operation mode in config; retaining boot mode.");
-    }
-}
-
-void SparkDataControl::readBTModeFromFile() {
-    string line;
-    if (!storage_.read(btModeFileName, line)) {
-        Serial.println("Bluetooth mode config not found; using BLE.");
-        currentBTMode_ = BT_MODE_BLE;
-        return;
-    }
-
-    Serial.printf("BTMode: %s\n", line.c_str());
-    if (!SparkModeConfig::parseBTMode(line, currentBTMode_)) {
-        Serial.println("Invalid Bluetooth mode in config; using BLE.");
-        currentBTMode_ = BT_MODE_BLE;
-    }
-}
-
 #ifdef ENABLE_BATTERY_STATUS_INDICATOR
 void SparkDataControl::updateBatteryLevel() {
-#if BATTERY_TYPE == BATTERY_TYPE_LI_ION || BATTERY_TYPE == BATTERY_TYPE_LI_FE_PO4
-    const int analogReading = platform_.readBattery(BATTERY_VOLTAGE_ADC_PIN);
-    // analogReading ranges from 0 to 4095
-    // 0V = 0, 3.3V = 4095 (BATTERY_MAX_LEVEL)
-    float analogVoltage = (analogReading / BATTERY_MAX_LEVEL) * 3.3;
-    float batteryVoltage = analogVoltage / VOLTAGE_DIVIDER_R1 * (VOLTAGE_DIVIDER_R1 + VOLTAGE_DIVIDER_R2);
-#elif BATTERY_TYPE == BATTERY_TYPE_AMP
-    float batteryVoltage = statusObject.ampBatteryLevel();
-#endif
-
-    // Set battery level
-    batteryLevel_ = batteryVoltage < BATTERY_CAPACITY_VOLTAGE_THRESHOLD_10
-                        ? BATTERY_LEVEL_0
-                    : batteryVoltage < BATTERY_CAPACITY_VOLTAGE_THRESHOLD_50
-                        ? BATTERY_LEVEL_1
-                    : batteryVoltage < BATTERY_CAPACITY_VOLTAGE_THRESHOLD_90
-                        ? BATTERY_LEVEL_2
-                        : BATTERY_LEVEL_3;
-
-#if BATTERY_TYPE == BATTERY_TYPE_AMP
-    if (statusObject.ampBatteryChargingStatus() == BATTERY_CHARGING_STATUS_CHARGING) {
-        batteryLevel_ = BATTERY_LEVEL_CHARGING;
-    }
-#endif
+    battery_.update(platform_, statusObject);
 }
 #endif
 
@@ -235,14 +167,13 @@ void SparkDataControl::resetStatus() {
     isInitBoot_ = true;
     operationMode_ = SPARK_MODE_APP;
     subMode_ = SUB_MODE_PRESET;
-    customPresetNumberChangePending = false;
+    presetControl_.cancelPresetChange();
     sparkAmpType = AMP_TYPE_40;
     sparkAmpName = "Spark 40";
-    withDelay = false;
-    lastAmpBatteryUpdate = 0;
-    session_.reset();
-    input_.clear();
-    recoveringInputOverflow_ = false;
+#ifdef ENABLE_BATTERY_STATUS_INDICATOR
+    battery_.reset();
+#endif
+    communication_.reset();
     presetControl_.resetStatus();
     statusObject.resetStatus();
 }
@@ -253,26 +184,9 @@ void SparkDataControl::resetStatus() {
 
 void SparkDataControl::setAmpParameters() {
 
-    string ampName = sparkAmpName;
-    DEBUG_PRINTF("Amp name: %s\n", ampName.c_str());
-    if (ampName == AMP_NAME_SPARK_40 || ampName == AMP_NAME_SPARK_GO || ampName == AMP_NAME_SPARK_NEO) {
-        session_.message().maxChunkSizeToSpark() = 0x80;
-        session_.message().maxBlockSizeToSpark() = 0xAD;
-        session_.message().withHeader() = true;
-        bleControl.setAmpMessageSize(0xAD);
-        withDelay = false;
-    }
-    if (ampName == AMP_NAME_SPARK_MINI || ampName == AMP_NAME_SPARK_2) { // || ampName == AMP_NAME_SPARK_NEO) {
-        session_.message().maxChunkSizeToSpark() = 0x80;
-        session_.message().maxBlockSizeToSpark() = 0xAD;
-        session_.message().withHeader() = true;
-        bleControl.setAmpMessageSize(0x64);
-        withDelay = true;
-    }
-    session_.message().maxChunkSizeFromSpark() = 0x19;
-    session_.message().maxBlockSizeFromSpark() = 0x6A;
-
-    presetControl_.setAmpParameters(ampName);
+    DEBUG_PRINTF("Amp name: %s\n", sparkAmpName.c_str());
+    communication_.configureAmp(sparkAmpName);
+    presetControl_.setAmpParameters(sparkAmpName);
 }
 
 void SparkDataControl::readPresetChecksums() {
@@ -280,7 +194,7 @@ void SparkDataControl::readPresetChecksums() {
     checksums.clear();
     for (int i = 1; i <= PRESETS_PER_BANK; i++) {
         Preset preset = presetControl.getPreset(1, i);
-        byte checksum = session_.message().getPresetChecksum(preset);
+        byte checksum = communication_.message().getPresetChecksum(preset);
         checksums.push_back(checksum);
     }
 }
@@ -290,11 +204,8 @@ void SparkDataControl::checkForUpdates() {
     if (serviceIncoming()) {
         return;
     }
-    if (session_.timedOut(millis())) {
-        Serial.println("Spark command acknowledgment timed out; disconnecting");
-        session_.clearOutgoing();
-        customPresetNumberChangePending = false;
-        bleControl.disconnectSparkPeer();
+    if (communication_.checkTimeout()) {
+        presetControl_.cancelPresetChange();
         return;
     }
 
@@ -317,11 +228,9 @@ void SparkDataControl::checkForUpdates() {
 
 #ifdef ENABLE_BATTERY_STATUS_INDICATOR
 #if BATTERY_TYPE == BATTERY_TYPE_AMP
-    unsigned int currentTime = millis();
-    if (lastAmpBatteryUpdate == 0 || (currentTime - lastAmpBatteryUpdate > updateAmpBatteryInterval)) {
+    if (battery_.shouldPollAmp(millis())) {
         Serial.println("Reading current battery level");
-        lastAmpBatteryUpdate = currentTime;
-        currentMsg = session_.message().getAmpStatus(session_.nextMessageNumber());
+        currentMsg = communication_.message().getAmpStatus(communication_.nextMessageNumber());
         triggerCommand(currentMsg);
     }
 #endif
@@ -329,31 +238,13 @@ void SparkDataControl::checkForUpdates() {
 
     if (operationMode_ == SPARK_MODE_AMP) {
 
-        // Read incoming (serial) Bluetooth data, if available
-        while (bleControl.byteAvailable()) {
-            byte inputByte = bleControl.readByte();
-            if (currentBTMsg.size() >= SparkInputQueue::MAX_BYTES) {
-                input_.markOverflow();
-                serviceIncoming();
-                break;
-            }
-            currentBTMsg.push_back(inputByte);
-            int msgSize = currentBTMsg.size();
-            if (msgSize > 0) {
-                if (currentBTMsg[msgSize - 1] == 0xF7) {
-                    // DEBUG_PRINTF("Free Heap size: %d\n", ESP.getFreeHeap()); DEBUG_PRINTF("Max free Heap block: %d\n",
-                    //		ESP.getMaxAllocHeap());
-
-                    DEBUG_PRINTLN("Received a message");
-                    DEBUG_PRINTVECTOR(currentBTMsg);
-                    DEBUG_PRINTLN();
-                    // heap_caps_check_integrity_all(true) ;
-                    processSparkData(currentBTMsg);
-
-                    currentBTMsg.clear();
-                }
-            }
+        ByteVector frame;
+        SparkCommunication::InputResult result;
+        while ((result = communication_.pollClassic(frame)) == SparkCommunication::FRAME) {
+            processSparkData(frame);
+            frame.clear();
         }
+        if (result == SparkCommunication::RESET) presetControl_.cancelPresetChange();
     }
     if (operationMode_ == SPARK_MODE_APP) {
         const SparkPresetPoller::Action action = presetControl_.pollMissingHWPresets(millis(), processAction());
@@ -371,16 +262,16 @@ void SparkDataControl::processSparkData(ByteVector &blk) {
     DEBUG_PRINTVECTOR(blk);
     DEBUG_PRINTLN();
     */
-    const SparkSession::Input input = session_.receive(blk);
+    const SparkSession::Input input = communication_.receive(blk);
     const MessageProcessStatus retCode = input.status;
     if (retCode == MSG_PROCESS_RES_INVALID) {
         Serial.println("Invalid Spark message frame");
         return;
     }
     if (retCode == MSG_PROCESS_RES_COMPLETE || retCode == MSG_PROCESS_RES_REQUEST) {
-        statusObject.apply(session_.reader().event());
+        statusObject.apply(communication_.event());
     }
-    handleSendingAck(input.acknowledgment);
+    communication_.sendAck(input.acknowledgment, operationMode_);
     if (retCode == MSG_PROCESS_RES_REQUEST && operationMode_ == SPARK_MODE_AMP) {
         handleAmpModeRequest();
     }
@@ -401,7 +292,7 @@ bool SparkDataControl::processAction() {
 
 bool SparkDataControl::getCurrentPresetFromSpark() {
     int hwPreset = -1;
-    currentMsg = session_.message().getCurrentPreset(session_.nextMessageNumber(), hwPreset);
+    currentMsg = communication_.message().getCurrentPreset(communication_.nextMessageNumber(), hwPreset);
     Serial.println("Getting current preset from Spark");
 
     return triggerCommand(currentMsg);
@@ -505,14 +396,14 @@ void SparkDataControl::handleButtonEvent(const SparkButtonEvent &event) {
 
 bool SparkDataControl::changeHWPreset(int preset) {
 
-    currentMsg = session_.message().changeHardwarePreset(session_.nextMessageNumber(), preset);
+    currentMsg = communication_.message().changeHardwarePreset(communication_.nextMessageNumber(), preset);
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::changePreset(Preset preset) {
-    currentMsg = session_.message().changePreset(preset, DIR_TO_SPARK, session_.nextMessageNumber());
+    currentMsg = communication_.message().changePreset(preset, DIR_TO_SPARK, communication_.nextMessageNumber());
     if (triggerCommand(currentMsg)) {
-        customPresetNumberChangePending = true;
+        presetControl_.beginPresetChange();
         return true;
     }
     return false;
@@ -521,7 +412,7 @@ bool SparkDataControl::changePreset(Preset preset) {
 bool SparkDataControl::switchEffectOnOff(const string &fxName, bool enable) {
 
     presetControl_.switchFXOnOff(fxName, enable);
-    currentMsg = session_.message().turnEffectOnOff(session_.nextMessageNumber(), fxName, enable);
+    currentMsg = communication_.message().turnEffectOnOff(communication_.nextMessageNumber(), fxName, enable);
 
     return triggerCommand(currentMsg);
 }
@@ -543,28 +434,28 @@ bool SparkDataControl::toggleEffect(int fxIdentifier) {
 }
 
 bool SparkDataControl::getAmpName() {
-    currentMsg = session_.message().getAmpName(session_.nextMessageNumber());
+    currentMsg = communication_.message().getAmpName(communication_.nextMessageNumber());
     DEBUG_PRINTLN("Getting amp name from Spark");
 
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::getCurrentPresetNum() {
-    currentMsg = session_.message().getCurrentPresetNum(session_.nextMessageNumber());
+    currentMsg = communication_.message().getCurrentPresetNum(communication_.nextMessageNumber());
     DEBUG_PRINTLN("Getting current preset num from Spark");
 
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::getSerialNumber() {
-    currentMsg = session_.message().getSerialNumber(session_.nextMessageNumber());
+    currentMsg = communication_.message().getSerialNumber(communication_.nextMessageNumber());
     DEBUG_PRINTLN("Getting serial number from Spark");
 
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::getFirmwareVersion() {
-    currentMsg = session_.message().getFirmwareVersion(session_.nextMessageNumber());
+    currentMsg = communication_.message().getFirmwareVersion(communication_.nextMessageNumber());
     DEBUG_PRINTLN("Getting firmware version from Spark");
 
     return triggerCommand(currentMsg);
@@ -573,299 +464,97 @@ bool SparkDataControl::getFirmwareVersion() {
 bool SparkDataControl::getHWChecksums() {
     DEBUG_PRINTLN("Getting checksums from Spark");
     if (sparkAmpName == AMP_NAME_SPARK_2) {
-        currentMsg = session_.message().getHWChecksumsExtended(session_.nextMessageNumber());
+        currentMsg = communication_.message().getHWChecksumsExtended(communication_.nextMessageNumber());
     } else {
-        currentMsg = session_.message().getHwChecksums(session_.nextMessageNumber());
+        currentMsg = communication_.message().getHwChecksums(communication_.nextMessageNumber());
     }
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::getCurrentPreset(int num) {
-    currentMsg = session_.message().getCurrentPreset(session_.nextMessageNumber(), num);
+    currentMsg = communication_.message().getCurrentPreset(communication_.nextMessageNumber(), num);
     DEBUG_PRINTLN("Getting preset information from Spark");
 
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::triggerCommand(vector<CmdData> &msg) {
-    if (operationMode_ == SPARK_MODE_APP && !bleControl.isAmpConnected()) {
-        Serial.println("Cannot send Spark command while disconnected");
-        return false;
-    }
-    if (!session_.enqueue(msg, specialMsgNum)) {
-        Serial.println("Spark command queue full or invalid command");
-        return false;
-    }
-    return sendNextRequest();
+    const SparkCommunication::SendResult result = communication_.send(msg, operationMode_);
+    if (result == SparkCommunication::WRITE_FAILED) presetControl_.cancelPresetChange();
+    return result == SparkCommunication::SENT_OR_QUEUED;
 }
 
 bool SparkDataControl::sendNextRequest() {
-    bool droppedLooperAck = false;
-    bool success = session_.pump(millis(), [this](const CmdData &request) {
-        ByteVector block = request.data;
-        return sendMessageToBT(block);
-    }, droppedLooperAck);
-    if (droppedLooperAck) {
-        Serial.println("Discarding oldest unacknowledged looper request");
-    }
-    if (!success) {
-        Serial.println("Failed to send Spark command; discarding pending commands");
-        session_.clearOutgoing();
-        customPresetNumberChangePending = false;
-    }
+    const bool success = communication_.pump();
+    if (!success) presetControl_.cancelPresetChange();
     return success;
-}
-
-void SparkDataControl::handleSendingAck(const tuple<bool, byte, byte> &ack) {
-    bool ackNeeded;
-    byte seq, subCmd;
-
-    // Check if ack needed. In positive case the sequence number and command
-    // are also returned to send back to requester
-    tie(ackNeeded, seq, subCmd) = ack;
-    if (ackNeeded) {
-        DEBUG_PRINTLN("ACK required");
-        if (operationMode_ == SPARK_MODE_AMP) {
-            ackMsg = session_.message().sendAck(seq, subCmd, DIR_FROM_SPARK);
-        } else {
-            ackMsg = session_.message().sendAck(seq, subCmd, DIR_TO_SPARK);
-        }
-
-        DEBUG_PRINTLN("Sending acknowledgment");
-        if (operationMode_ == SPARK_MODE_APP) {
-            for (const auto &block : ackMsg) {
-                ByteVector data = block.data;
-                if (!sendMessageToBT(data)) {
-                    Serial.println("Failed to send Spark acknowledgment");
-                    break;
-                }
-            }
-        } else if (operationMode_ == SPARK_MODE_AMP) {
-            bleControl.notifyClients(ackMsg);
-        }
-    }
 }
 
 void SparkDataControl::handleAmpModeRequest() {
     vector<CmdData> msg;
     if (SparkAmpResponder::build(statusObject.lastMessageType(), statusObject.lastMessageNum(),
-                                checksums, presetControl_, session_.message(), msg)) {
-        bleControl.notifyClients(msg);
+                                checksums, presetControl_, communication_.message(), msg)) {
+        communication_.notifyClients(msg);
     }
 }
 
 void SparkDataControl::handleAppModeResponse() {
-
-    string msgStr = session_.reader().getJson();
-    MessageType lastMessageType = statusObject.lastMessageType();
-    byte lastMessageNumber = statusObject.lastMessageNum();
-    // DEBUG_PRINTF("Last message number: %s\n", SparkHelper::intToHex(lastMessageNumber).c_str());
-
-    if (operationMode_ == SPARK_MODE_APP) {
-        bool printMessage = false;
-
-        if (lastMessageType == MSG_TYPE_AMP_NAME) {
-            DEBUG_PRINTLN("Last message was amp name.");
-            sparkAmpName = statusObject.ampName();
-            setAmpParameters();
-            getHWChecksums();
-            printMessage = true;
-            // ampNameReceived_ = true;
-        }
-
-        if (lastMessageType == MSG_TYPE_AMP_SERIAL) {
-            DEBUG_PRINTLN("Last message was serial number.");
-            // reading HW checksums for cache
-            getAmpName();
-            printMessage = true;
-        }
-
-        if (lastMessageType == MSG_TYPE_HWCHECKSUM) {
-            printMessage = true;
-            SparkPresetControl &presetControl = presetControl_;
-            presetControl.validateChecksums(statusObject.hwChecksums());
-            // try to load last selected preset from filesystem,
-            // if not available, read current preset from amp
-            int presetNum = 0;
-            if (!presetControl.readLastPresetFromFile(presetNum) || !switchPreset(presetNum, true)) {
-                getCurrentPresetFromSpark();
-            };
-        }
-
-        if (lastMessageType == MSG_TYPE_HWPRESET) {
-            DEBUG_PRINTLN("Received HW Preset response");
-
-            int sparkPresetNumber = statusObject.currentPresetNumber();
-
-            // only change active presetNumber if new number is between 1 and max HW presets,
-            // otherwise it is a custom preset number and can be ignored
-            SparkPresetControl &presetControl = presetControl_;
-            int numberOfHWPresets = presetControl.numberOfHWBanks() * PRESETS_PER_BANK;
-            if (lastMessageNumber != specialMsgNum && sparkPresetNumber >= 1 && sparkPresetNumber <= numberOfHWPresets) {
-                // check if this improves behavior, updating activePreset when new HW preset received
-                if (presetControl_.updateFromSparkResponseHWPreset(sparkPresetNumber))
-                    getCurrentPresetFromSpark();
-            } else {
-                DEBUG_PRINTLN("Received custom preset number (128), ignoring number change");
-            }
-            printMessage = true;
-        }
-
-        if (lastMessageType == MSG_TYPE_PRESET) {
-            DEBUG_PRINTLN("Last message was a preset change.");
-            printMessage = true;
-            // This preset number is between 0 and 3!
-            bool isSpecial = lastMessageNumber == specialMsgNum;
-            presetControl_.updateFromSparkResponsePreset(isSpecial);
-        }
-
-        if (lastMessageType == MSG_TYPE_FX_ONOFF) {
-            DEBUG_PRINTLN("Last message was a effect change.");
-            Pedal receivedEffect = statusObject.currentEffect();
-            presetControl_.toggleFX(receivedEffect);
-            printMessage = true;
-        }
-
-        if (lastMessageType == MSG_TYPE_AMPSTATUS) {
-            DEBUG_PRINTLN("Last message was amp status");
-            int batteryLevel = statusObject.ampBatteryLevel();
-            Serial.printf("Battery level = %d\n", batteryLevel);
-        }
-
-        if (lastMessageType == MSG_TYPE_LOOPER_SETTING) {
-            DEBUG_PRINTLN("New Looper setting received.");
-            printMessage = true;
-        }
-
-        if (lastMessageType == MSG_TYPE_LOOPER_STATUS) {
-            DEBUG_PRINTLN("New Looper status received (reading only number of loops)");
-            int numOfLoops = statusObject.numberOfLoops();
-            looperControl_.loopCount() = numOfLoops;
-            if (numOfLoops > 0) {
-                looperControl_.isRecAvailable() = true;
-            }
-            printMessage = true;
-        }
-
-        if (lastMessageType == MSG_TYPE_LOOPER_COMMAND) {
-            DEBUG_PRINTLN("New Looper command received.");
-            updateLooperCommand(statusObject.lastLooperCommand());
-        }
-
-        if (lastMessageType == MSG_TYPE_TAP_TEMPO) {
-            DEBUG_PRINTLN("New BPM setting received.");
-            printMessage = true;
-        }
-
-        if (lastMessageType == MSG_TYPE_MEASURE) {
-            DEBUG_PRINTLN("Measure info received.");
-            // float currentMeasure = session_.reader().getMeasure();
-            // looperControl_.setMeasure(currentMeasure);
-        }
-
-        if (lastMessageType == MSG_TYPE_TUNER_OUTPUT) {
-            // Amp seems to be in tuner mode
-            if (subMode_ != SUB_MODE_TUNER) {
-                // Switch off tuner
-                switchTuner(false);
-            }
-            // operationMode_ = SUB_MODE_TUNER;
-        }
-
-        // TODO: Check if this works
-        if (lastMessageType == MSG_TYPE_TUNER_ON) {
-            Serial.println("Tuner on received.");
-            switchSubMode(SUB_MODE_TUNER);
-        }
-
-        // TODO: Check if this works
-        if (lastMessageType == MSG_TYPE_TUNER_OFF) {
-            Serial.println("Tuner off received.");
-            switchSubMode(SUB_MODE_PRESET);
-        }
-
-        if (lastMessageType == MSG_TYPE_INPUT_VOLUME) {
-            DEBUG_PRINTLN("Input volume received.");
-            printMessage = true;
-        }
-
-        if (msgStr.length() > 0 && printMessage) {
-            Serial.println("Message processed:");
-            Serial.println(msgStr.c_str());
-        }
-    }
-
-    if (operationMode_ == SPARK_MODE_AMP) {
-        if (lastMessageType == MSG_TYPE_PRESET) {
-
-            presetControl_.updateFromSparkResponseAmpPreset(&msgStr[0]);
-            statusObject.resetPresetUpdateFlag();
-            statusObject.resetPresetNumberUpdateFlag();
-        }
+    string msgStr = communication_.json();
+    const SparkAppResponseHandler::Result result = SparkAppResponseHandler::handle(
+        operationMode_, subMode_, SparkCommunication::SPECIAL_MESSAGE_NUMBER,
+        statusObject, presetControl_, looperControl_, msgStr);
+    switch (result.action) {
+    case SparkAppResponseHandler::AMP_NAME_RECEIVED:
+        sparkAmpName = statusObject.ampName();
+        setAmpParameters();
+        getHWChecksums();
+        break;
+    case SparkAppResponseHandler::REQUEST_AMP_NAME: getAmpName(); break;
+    case SparkAppResponseHandler::RESTORE_PRESET:
+        if (!switchPreset(result.presetNumber, true)) getCurrentPresetFromSpark();
+        break;
+    case SparkAppResponseHandler::REQUEST_CURRENT_PRESET: getCurrentPresetFromSpark(); break;
+    case SparkAppResponseHandler::DISABLE_TUNER: switchTuner(false); break;
+    case SparkAppResponseHandler::ENABLE_TUNER_MODE: switchSubMode(SUB_MODE_TUNER); break;
+    case SparkAppResponseHandler::DISABLE_TUNER_MODE: switchSubMode(SUB_MODE_PRESET); break;
+    case SparkAppResponseHandler::NONE: break;
     }
     statusObject.resetLastMessageType();
 }
 
 void SparkDataControl::handleIncomingAck() {
-
-    // if last Ack was for preset change (0x01 / 0x38) or effect switch (0x15),
-    // confirm pending preset into active
-    SparkPresetControl &presetControl = presetControl_;
-
-    AckData lastAck = session_.reader().getLastAckAndEmpty();
-    const bool commandAck = session_.acceptAck(lastAck);
-    if (lastAck.cmd == 0x05) { // 05 is intermediate ack, not last message
-        DEBUG_PRINTLN("Received intermediate ACK");
-        if (commandAck && lastAck.subcmd == 0x01) {
-            // send next part of command on intermediate ACK
-            sendNextRequest();
+    const AckData lastAck = communication_.takeAck();
+    const bool commandAck = communication_.acceptAck(lastAck);
+    const SparkAppResponseHandler::AckResult result =
+        SparkAppResponseHandler::handleAck(lastAck, commandAck, presetControl_);
+    if (result.confirmPreset) {
+        currentMsg = communication_.message().changeHardwarePreset(communication_.nextMessageNumber(), 128);
+        triggerCommand(currentMsg);
+        presetControl_.cancelPresetChange();
+        presetControl_.updateActiveWithPendingPreset();
+    }
+    if (result.requestCurrentPreset) getCurrentPresetFromSpark();
+    if (result.savePreset) {
+        presetControl_.writeCurrentPresetToFile();
+        Serial.println("OK");
+    }
+    if (result.checkLooper) {
+        byte looperCommand = 0;
+        if (communication_.takeLooperAck(lastAck.msgNum, looperCommand)) {
+            updateLooperCommand(looperCommand);
+            Serial.println(looperControl_.getLooperStatus().c_str());
+        } else {
+            Serial.println("Ignoring unmatched looper acknowledgment");
         }
     }
-    if (lastAck.cmd == 0x04) {
-        DEBUG_PRINTLN("Received final ACK");
-        if (lastAck.subcmd == 0x01) {
-            // only execute preset number change on last ack for preset change
-            if (commandAck && customPresetNumberChangePending) {
-                currentMsg = session_.message().changeHardwarePreset(session_.nextMessageNumber(), 128);
-                triggerCommand(currentMsg);
-                customPresetNumberChangePending = false;
-                presetControl.updateActiveWithPendingPreset();
-            }
-        }
-        if (lastAck.subcmd == 0x38) {
-            DEBUG_PRINTLN("Received ACK for 0x38 command");
-            // getCurrentPresetFromSpark();
-
-            if (presetControl.updateFromSparkResponseACK()) getCurrentPresetFromSpark();
-            presetControl.writeCurrentPresetToFile();
-            Serial.println("OK");
-        }
-        if (lastAck.subcmd == 0x15) {
-            presetControl_.updateActiveWithPendingPreset();
-            Serial.println("OK");
-        }
-        if (lastAck.subcmd == 0x75) {
-            byte msgNum = lastAck.msgNum;
-            byte looperCommand = 0;
-            const bool found = session_.takeLooperAck(msgNum, looperCommand);
-            if (found) {
-                updateLooperCommand(looperCommand);
-                Serial.println(looperControl_.getLooperStatus().c_str());
-            } else {
-                Serial.println("Ignoring unmatched looper acknowledgment");
-            }
-        }
-    }
-    if (commandAck && lastAck.cmd == 0x04) {
-        sendNextRequest();
-    }
+    if (result.pump) sendNextRequest();
 }
 
 void SparkDataControl::readHWPreset(int num) {
 
     // in case HW presets are missing from the cache, they can be requested
     Serial.printf("Reading missing HW preset %d\n", num);
-    currentMsg = session_.message().getCurrentPreset(specialMsgNum, num);
+    currentMsg = communication_.message().getCurrentPreset(SparkCommunication::SPECIAL_MESSAGE_NUMBER, num);
     triggerCommand(currentMsg);
 }
 
@@ -874,44 +563,32 @@ void SparkDataControl::readHWPreset(int num) {
 /////////////////////////////////////////////////////////
 
 void SparkDataControl::startBLEServer() {
-    bleControl.startServer(BT_MODE_BLE);
+    connection_.startServer(BT_MODE_BLE);
 }
 
 bool SparkDataControl::checkBLEConnection() {
-    const SparkConnectionAttempt::State connection = bleControl.takeConnectionResult();
-    if (connection == SparkConnectionAttempt::RUNNING) {
+    const SparkConnectionControl::Preflight result = connection_.preflight();
+    if (result == SparkConnectionControl::RUNNING) {
         return false;
     }
-    if (connection == SparkConnectionAttempt::FAILED) {
+    if (result == SparkConnectionControl::FAILED) {
         Serial.println("Failed to connect, starting scan");
         resetStatus();
-        bleControl.startScan();
+        connection_.startScan();
         return false;
     }
-    if (bleControl.takeScanRestartRequest()) {
-        if (bleControl.isScanning()) {
-            resetStatus();
-        } else {
-            resetStatus();
-            bleControl.startScan();
-        }
+    if (result == SparkConnectionControl::RESTART_SCANNING ||
+        result == SparkConnectionControl::RESTART_STOPPED) {
+        resetStatus();
+        if (result == SparkConnectionControl::RESTART_STOPPED) connection_.startScan();
         if (serviceIncoming()) {
             return false;
         }
     }
-    if (bleControl.isAmpConnected()) {
-        if (bleControl.takeAmpNameRequest()) {
-            getAmpName();
-        }
-        if (connection == SparkConnectionAttempt::SUCCEEDED) {
-            Serial.println("BLE connection to Spark established.");
-        }
-        return true;
-    }
-    if (bleControl.isConnectionFound()) {
-        bleControl.startConnection();
-    }
-    return false;
+    bool requestAmpName = false;
+    const bool connected = connection_.complete(requestAmpName);
+    if (requestAmpName) getAmpName();
+    return connected;
 }
 
 void SparkDataControl::toggleBTMode() {
@@ -929,8 +606,7 @@ void SparkDataControl::toggleBTMode() {
             Serial.println("Invalid current Bluetooth mode.");
             return;
         }
-        if (!storage_.write(sparkModeFileName, to_string(SPARK_MODE_AMP)) ||
-            !storage_.write(btModeFileName, to_string(newMode))) {
+        if (!modeSettings_.saveBTMode(newMode)) {
             Serial.println("Failed to save Bluetooth mode; restart cancelled.");
             return;
         }
@@ -941,54 +617,24 @@ void SparkDataControl::toggleBTMode() {
 }
 
 bool SparkDataControl::isAmpConnected() {
-    return bleControl.isAmpConnected();
+    return connection_.ampConnected();
 }
 
 bool SparkDataControl::isAppConnected() {
-    return bleControl.isAppConnected();
+    return connection_.appConnected();
 }
 
 bool SparkDataControl::serviceIncoming() {
     ByteVector incoming;
-    const SparkInputPort::Result inputResult = input_.pop(incoming);
-    const bool overflowed = inputResult == SparkInputPort::INPUT_OVERFLOW;
-    const bool received = inputResult == SparkInputPort::RECEIVED;
-
-    if (overflowed) {
-        if (!recoveringInputOverflow_) {
-            Serial.println("Spark input queue overflow; disconnecting to resynchronize");
-            recoveringInputOverflow_ = true;
-            session_.clearInputAndOutgoing();
-            currentBTMsg.clear();
-            customPresetNumberChangePending = false;
-        }
-        if (bleControl.hasSparkPeer()) {
-            bleControl.disconnectSparkPeer();
-        } else {
-            input_.clear();
-            recoveringInputOverflow_ = false;
-        }
+    const SparkCommunication::InputResult result = communication_.pollInput(incoming);
+    if (result == SparkCommunication::RESET) {
+        presetControl_.cancelPresetChange();
         return true;
     }
-    if (received && incoming.empty()) {
-        session_.clearInputAndOutgoing();
-        currentBTMsg.clear();
-        customPresetNumberChangePending = false;
-        recoveringInputOverflow_ = false;
-        while (bleControl.byteAvailable()) {
-            bleControl.readByte();
-        }
-        return true;
-    }
-    if (received) {
+    if (result == SparkCommunication::FRAME) {
         processSparkData(incoming);
     }
     return false;
-}
-
-bool SparkDataControl::sendMessageToBT(ByteVector &msg) {
-    DEBUG_PRINTLN("Sending message via BT.");
-    return bleControl.writeToAmp(msg, withDelay);
 }
 
 /////////////////////////////////////////////////////////
@@ -996,26 +642,11 @@ bool SparkDataControl::sendMessageToBT(ByteVector &msg) {
 /////////////////////////////////////////////////////////
 
 void SparkDataControl::sendButtonPressAsKeyboard(keyboardKeyDefinition k) {
-    if (platform_.keyboardConnected()) {
-
-        Serial.printf("Sending button: %d - mod: %d - repeat: %d\n", k.key, k.modifier, k.repeat);
-        if (k.modifier != 0)
-            platform_.pressKey(k.modifier);
-        for (uint8_t i = 0; i <= k.repeat; i++) {
-            platform_.writeKey(k.key);
-        }
-        if (k.modifier != 0)
-            platform_.releaseKey(k.modifier);
-        lastKeyboardButtonPressed_ = k.keyUid;
-        lastKeyboardButtonPressedString_ = k.display;
-    } else {
-        Serial.println("Keyboard not connected");
-    }
+    keyboardControl_.sendKey(k, platform_);
 }
 
 void SparkDataControl::resetLastKeyboardButtonPressed() {
-    lastKeyboardButtonPressed_ = 0;
-    lastKeyboardButtonPressedString_ = "";
+    keyboardControl_.resetLastPressed();
 }
 
 /////////////////////////////////////////////////////////
@@ -1040,7 +671,7 @@ Looper commands end */
 
 bool SparkDataControl::sparkLooperCommand(LooperCommand command) {
 
-    currentMsg = session_.message().sparkLooperCommand(session_.nextMessageNumber(), command);
+    currentMsg = communication_.message().sparkLooperCommand(communication_.nextMessageNumber(), command);
     DEBUG_PRINTF("Spark Looper: %02x\n", command);
 
     return triggerCommand(currentMsg);
@@ -1052,13 +683,13 @@ void SparkDataControl::tapTempoButton() {
 
 bool SparkDataControl::switchTuner(bool on) {
     DEBUG_PRINTF("Switching Tuner %s\n", on ? "on" : "off");
-    currentMsg = session_.message().switchTuner(session_.nextMessageNumber(), on);
+    currentMsg = communication_.message().switchTuner(communication_.nextMessageNumber(), on);
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::updateLooperSettings() {
     DEBUG_PRINTF("Updating looper settings: %s\n", looperControl_.looperSetting().getJson().c_str());
-    currentMsg = session_.message().updateLooperSettings(session_.nextMessageNumber(), looperControl_.looperSetting());
+    currentMsg = communication_.message().updateLooperSettings(communication_.nextMessageNumber(), looperControl_.looperSetting());
     return triggerCommand(currentMsg);
 }
 
@@ -1139,16 +770,16 @@ bool SparkDataControl::executeLooperAction(SparkLooperCommands::Action action) {
 
 bool SparkDataControl::sparkLooperGetStatus() {
     bool retValue;
-    currentMsg = session_.message().getLooperStatus(session_.nextMessageNumber());
+    currentMsg = communication_.message().getLooperStatus(communication_.nextMessageNumber());
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::sparkLooperGetConfig() {
-    currentMsg = session_.message().getLooperConfig(session_.nextMessageNumber());
+    currentMsg = communication_.message().getLooperConfig(communication_.nextMessageNumber());
     return triggerCommand(currentMsg);
 }
 
 bool SparkDataControl::sparkLooperGetRecordStatus() {
-    currentMsg = session_.message().getLooperRecordStatus(session_.nextMessageNumber());
+    currentMsg = communication_.message().getLooperRecordStatus(communication_.nextMessageNumber());
     return triggerCommand(currentMsg);
 }

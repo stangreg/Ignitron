@@ -78,7 +78,7 @@ void updateDisplay(bool isInitBoot = false) {
     const SparkDisplayEvents events = sparkDisplay.update(displayState(), isInitBoot);
     if (events.keyboardChangeShown) spark_dc.resetKeyboardChangeIndicator();
     if (events.keyboardPressExpired) spark_dc.resetLastKeyboardButtonPressed();
-    if (events.presetResponseShown) spark_dc.presetControl().resetPresetEditResponse();
+    if (events.presetResponseShown) spark_dc.resetPresetEditResponse();
     if (events.volumeChangeShown) spark_dc.takeVolumeChanged();
 }
 
@@ -160,7 +160,7 @@ void loop() {
             //spark_dc.getAmpName();
             // delay(100);
             // spark_dc.getCurrentPresetFromSpark();
-            spark_dc.isInitBoot() = false;
+            spark_dc.completeInitialBoot();
             // spark_dc.configureLooper();
         }
     }
