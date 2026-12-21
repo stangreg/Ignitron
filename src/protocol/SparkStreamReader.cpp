@@ -213,6 +213,48 @@ void SparkStreamReader::readStoreHardwarePreset() {
     event_.type_ = MSG_TYPE_HWPRESET;
 }
 
+void SparkStreamReader::readPresetInfo() {
+    const byte arrayHeader = readByte();
+    if (arrayHeader != 0x91 && arrayHeader != 0x92) {
+        parseError_ = true;
+        return;
+    }
+
+    const int count = arrayHeader - 0x90;
+    int currentPresets[2];
+    int presetNumbers[2];
+    bool changed[2];
+    const auto readInteger = [this]() {
+        const byte prefix = readByte();
+        if (prefix <= 0x7f) return static_cast<int>(prefix);
+        if (prefix == 0xcc) return static_cast<int>(readByte());
+        parseError_ = true;
+        return 0;
+    };
+    for (int i = 0; i < count; ++i) {
+        currentPresets[i] = readInteger();
+        presetNumbers[i] = readInteger();
+        changed[i] = readOnOff();
+    }
+    if (parseError_ || static_cast<size_t>(msgPos) != msgData.size()) {
+        parseError_ = true;
+        return;
+    }
+
+    sb.startStr();
+    for (int i = 0; i < count; ++i) {
+        if (i != 0) sb.addSeparator();
+        const string entry = "Entry " + to_string(i + 1);
+        sb.addInt(entry + " current preset", currentPresets[i]);
+        sb.addSeparator();
+        sb.addInt(entry + " preset number", presetNumbers[i]);
+        sb.addSeparator();
+        sb.addBool(entry + " content changed", changed[i]);
+    }
+    sb.endStr();
+    event_.type_ = MSG_TYPE_PRESET_INFO;
+}
+
 void SparkStreamReader::readEffectOnOff() {
     // Read object
     string effect = readPrefixedString();
@@ -827,6 +869,10 @@ int SparkStreamReader::runInterpreter(byte _cmd, byte _subCmd) {
         case 0x15:
             DEBUG_PRINTLN("03 15 - Reading effect on/off");
             readEffectOnOff();
+            break;
+        case 0x1a:
+            DEBUG_PRINTLN("03 1A - Reading preset information");
+            readPresetInfo();
             break;
         case 0x23:
             DEBUG_PRINTLN("03 23 - Reading serial number");

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 using byte = uint8_t;
 using boolean = bool;
@@ -16,9 +17,14 @@ using std::min;
 #define PROGMEM
 #define pgm_read_byte(address) (*(address))
 
+extern std::string *nativeSerialOutput;
+
 struct NativeSerial {
     void print(const char *text) { std::fputs(text, stderr); }
-    void println(const char *text) { std::fprintf(stderr, "%s\n", text); }
+    void println(const char *text) {
+        if (nativeSerialOutput) *nativeSerialOutput += std::string(text) + "\n";
+        std::fprintf(stderr, "%s\n", text);
+    }
     void println() { std::fputc('\n', stderr); }
     template <typename... Args>
     void printf(const char *format, Args... args) { std::fprintf(stderr, format, args...); }

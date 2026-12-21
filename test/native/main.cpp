@@ -28,6 +28,7 @@
 #include <sstream>
 
 uint32_t nativeMillis = 0;
+std::string *nativeSerialOutput = nullptr;
 int nativePinValues[64] = {};
 BfButton *nativeButtons[64] = {};
 SparkButtonEvent lastButtonEvent = {SparkButtonEvent::NONE, 0, false};
@@ -151,6 +152,45 @@ static void testMalformedPayloadDoesNotChangeStatus() {
     ByteVector valid = message.getCurrentPresetNum(8)[0].data;
     check(processAndApply(reader, status, valid) == MSG_PROCESS_RES_REQUEST,
           "the parser recovers after malformed payloads");
+}
+
+static void testPresetInfoDecoding() {
+    SparkStreamReader reader;
+    SparkStatus status;
+    status.currentPresetNumber() = 3;
+    ByteVector block = protocolFrame(1, 0x03, 0x1A, {0x91, 0, 5, 0xC2});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.lastMessageType() == MSG_TYPE_PRESET_INFO &&
+              reader.getJson() == "{\"Entry 1 current preset\": 0, \"Entry 1 preset number\": 5, "
+                                  "\"Entry 1 content changed\": false}" &&
+              status.currentPresetNumber() == 3 && !status.isPresetNumberUpdated(),
+          "a single 03 1a preset entry is decoded without changing the selected preset");
+
+    block = protocolFrame(2, 0x03, 0x1A, {0x92, 0, 5, 0xC3, 0, 1, 0xC2});
+    check(reader.processBlock(block) == MSG_PROCESS_RES_COMPLETE &&
+              reader.getJson() == "{\"Entry 1 current preset\": 0, \"Entry 1 preset number\": 5, "
+                                  "\"Entry 1 content changed\": true, \"Entry 2 current preset\": 0, "
+                                  "\"Entry 2 preset number\": 1, \"Entry 2 content changed\": false}",
+          "a two-entry 03 1a response decodes both entries and change flags");
+
+    block = protocolFrame(3, 0x03, 0x1A, {0x91, 0xCC, 0x80, 0xCC, 0xFF, 0xC3});
+    check(reader.processBlock(block) == MSG_PROCESS_RES_COMPLETE &&
+              reader.getJson() == "{\"Entry 1 current preset\": 128, \"Entry 1 preset number\": 255, "
+                                  "\"Entry 1 content changed\": true}",
+          "03 1a supports prefixed integer values");
+
+    const vector<ByteVector> invalid = {
+        {}, {0x90}, {0x93, 0, 1, 0xC2}, {0x92, 0, 1, 0xC3, 0, 2},
+        {0x91, 0, 1, 0}, {0x91, 0xC2, 1, 0xC3},
+        {0x91, 0xCC}, {0x91, 0, 1, 0xC2, 0}};
+    for (const auto &payload : invalid) {
+        block = protocolFrame(4, 0x03, 0x1A, payload);
+        check(reader.processBlock(block) == MSG_PROCESS_RES_INVALID,
+              "malformed 03 1a payloads are rejected");
+    }
+    block = protocolFrame(5, 0x03, 0x1A, {0x91, 0, 1, 0xC2});
+    check(reader.processBlock(block) == MSG_PROCESS_RES_COMPLETE,
+          "the parser recovers after a malformed 03 1a message");
 }
 
 static void testDecodedEventApplication() {
@@ -683,6 +723,25 @@ static void testApplicationWithFakePlatform() {
                   platform.stoppedAfterInit && transport.bleServerStarts == 0 &&
                   transport.classicStarts == 0,
               "APP startup initializes the BLE client and independent keyboard only");
+        string monitorOutput;
+        nativeSerialOutput = &monitorOutput;
+        ByteVector presetInfo = protocolFrame(7, 0x03, 0x1A, {0x92, 0, 5, 0xC3, 0, 1, 0xC2});
+        app.processSparkData(presetInfo);
+        nativeSerialOutput = nullptr;
+        check(monitorOutput.find("Message processed:\n{\"Entry 1 current preset\": 0, "
+                                 "\"Entry 1 preset number\": 5, \"Entry 1 content changed\": true, "
+                                 "\"Entry 2 current preset\": 0, \"Entry 2 preset number\": 1, "
+                                 "\"Entry 2 content changed\": false}\n") != string::npos &&
+                  transport.sent.empty() && transport.connected,
+              "APP mode logs the decoded 03 1a message without sending a response");
+        monitorOutput.clear();
+        nativeSerialOutput = &monitorOutput;
+        presetInfo = protocolFrame(8, 0x03, 0x1A, {0x92, 0, 5, 0xC3, 0, 1});
+        app.processSparkData(presetInfo);
+        nativeSerialOutput = nullptr;
+        check(monitorOutput.find("Invalid Spark message frame\n") != string::npos &&
+                  monitorOutput.find("Message processed:") == string::npos && transport.sent.empty(),
+              "malformed 03 1a messages are reported without logging decoded data");
         check(app.getCurrentPresetNum() && !transport.sent.empty(),
               "the real application sends commands through the injected transport");
         const size_t sentBeforeFailure = transport.sent.size();
@@ -1460,6 +1519,7 @@ int main() {
     testRequestDecoding();
     testEmptyAndShortBlocks();
     testMalformedPayloadDoesNotChangeStatus();
+    testPresetInfoDecoding();
     testDecodedEventApplication();
     testFragmentedRequest();
     testAcknowledgmentEncoding();

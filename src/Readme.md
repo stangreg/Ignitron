@@ -71,6 +71,9 @@ NimBLE amp client; AMP starts the configured NimBLE or Classic server and a
 mode change takes effect after restart. The independent BLE keyboard remains
 available in APP looper mode.
 
+In APP mode, received `03 1a` preset-information messages are decoded and
+logged; they do not change the selected preset or trigger a response.
+
 ### Class structure
 | Class/File | Function |
 |---|---|

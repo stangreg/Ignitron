@@ -59,6 +59,7 @@ private:
     void readHardwarePreset();
     void readHWChecksums(byte sub_cmd = 0x2a);
     void readStoreHardwarePreset();
+    void readPresetInfo();
     void readPreset();
     void readLooperSettings();
     void readLooperCommand();

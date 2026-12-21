@@ -68,9 +68,11 @@ SparkAppResponseHandler::Result SparkAppResponseHandler::handle(
         case MSG_TYPE_LOOPER_SETTING:
         case MSG_TYPE_TAP_TEMPO:
         case MSG_TYPE_INPUT_VOLUME:
+        case MSG_TYPE_PRESET_INFO:
+        case MSG_TYPE_FX_PARAM:
             printMessage = true;
             break;
-        default:
+            default:
             break;
         }
         if (!message.empty() && printMessage) {
