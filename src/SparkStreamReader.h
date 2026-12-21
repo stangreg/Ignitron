@@ -14,7 +14,7 @@
 
 #include "Config_Definitions.h"
 #include "SparkHelper.h"
-#include "SparkStatus.h"
+#include "SparkProtocolEvent.h"
 #include "SparkTypes.h"
 #include "StringBuilder.h"
 
@@ -34,7 +34,7 @@ class SparkStreamReader {
 
 private:
     StringBuilder sb;
-    SparkStatus &statusObject;
+    SparkProtocolEvent event_;
     // Vector containing struct of cmd, sub_cmd, and payload
     vector<CmdData> message = {};
     // Unstructured input data, needs to go through structureData first
@@ -95,7 +95,7 @@ private:
     boolean isValidBlockWithoutHeader(const ByteVector &blk);
 
 public:
-    explicit SparkStreamReader(SparkStatus &status = SparkStatus::getInstance());
+    SparkStreamReader();
 
     // setting the messag so it can be structured and interpreted
     void setMessage(const vector<ByteVector> &msg_);
@@ -105,6 +105,7 @@ public:
 
     tuple<boolean, byte, byte> needsAck(const ByteVector &block);
     MessageProcessStatus processBlock(ByteVector &block);
+    SparkProtocolEvent &event() { return event_; }
     AckData getLastAckAndEmpty();
     void clearMessageBuffer();
 };

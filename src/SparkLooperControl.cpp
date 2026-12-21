@@ -1,22 +1,5 @@
 #include "SparkLooperControl.h"
 // TODO Reset bar and current beat count when switching to Looper mode
-LooperSetting SparkLooperControl::looperSetting_;
-int SparkLooperControl::currentBeat_ = 1;
-int SparkLooperControl::currentBar_ = 1;
-int SparkLooperControl::beatsPerBar_ = 4;
-float SparkLooperControl::beatInterval_ = 500;
-bool SparkLooperControl::beatOnOff_ = true;
-bool SparkLooperControl::increaseBar_ = false;
-bool SparkLooperControl::resetTrigger_ = true;
-bool SparkLooperControl::looperStarted = false;
-bool SparkLooperControl::isRecRunning_ = false;
-bool SparkLooperControl::isRecAvailable_ = false;
-bool SparkLooperControl::isPlaying_ = false;
-bool SparkLooperControl::canRedo_ = false;
-bool SparkLooperControl::canUndo_ = false;
-int SparkLooperControl::loopCount_ = 0;
-uint32_t SparkLooperControl::lastBeatTimestamp = 0;
-
 SparkLooperControl::SparkLooperControl() {
     // looperSetting_ = new LooperSetting();
 }

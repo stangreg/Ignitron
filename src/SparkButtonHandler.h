@@ -38,7 +38,6 @@ private:
     static BfButton btn_bank_down_;
 
     static SparkDataControl *spark_dc_;
-    static SparkPresetControl &presetControl_;
     static KeyboardMapping currentKeyboard_;
 
     // BUTTON Handlers

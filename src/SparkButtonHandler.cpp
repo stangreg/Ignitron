@@ -17,7 +17,6 @@ BfButton SparkButtonHandler::btn_bank_up_(BfButton::STANDALONE_DIGITAL, BUTTON_B
 
 // Initialize SparkDataControl;
 SparkDataControl *SparkButtonHandler::spark_dc_ = nullptr;
-SparkPresetControl &SparkButtonHandler::presetControl_ = SparkPresetControl::getInstance();
 KeyboardMapping SparkButtonHandler::currentKeyboard_;
 
 SparkButtonHandler::SparkButtonHandler() {
@@ -377,10 +376,10 @@ void SparkButtonHandler::btnLooperPresetHandler(BfButton *btn, BfButton::press_p
 
     switch (pressed_btn_gpio) {
     case BUTTON_BANK_DOWN_GPIO:
-        presetControl_.decreasePresetLooper();
+        spark_dc_->presetControl().decreasePresetLooper();
         break;
     case BUTTON_BANK_UP_GPIO:
-        presetControl_.increasePresetLooper();
+        spark_dc_->presetControl().increasePresetLooper();
         break;
     }
 }
@@ -484,7 +483,7 @@ void SparkButtonHandler::btnPresetHandler(BfButton *btn, BfButton::press_pattern
 
     // Change selected preset
     PresetLedButtonNum selectedPresetNum = SparkHelper::getButtonNumber(pressed_btn_gpio);
-    presetControl_.processPresetSelect(selectedPresetNum);
+    spark_dc_->presetControl().processPresetSelect(selectedPresetNum);
 }
 
 // Buttons to change the preset banks in preset mode and some other FX in FX mode
@@ -501,9 +500,9 @@ void SparkButtonHandler::btnBankHandler(BfButton *btn, BfButton::press_pattern_t
     DEBUG_PRINTLN(pressed_btn_gpio);
 
     if (pressed_btn_gpio == BUTTON_BANK_DOWN_GPIO) {
-        presetControl_.decreaseBank();
+        spark_dc_->presetControl().decreaseBank();
     } else if (pressed_btn_gpio == BUTTON_BANK_UP_GPIO) {
-        presetControl_.increaseBank();
+        spark_dc_->presetControl().increaseBank();
     }
 }
 
@@ -541,7 +540,7 @@ void SparkButtonHandler::btnDeletePresetHandler(BfButton *btn, BfButton::press_p
     DEBUG_PRINTLN(pressed_btn_gpio);
 #endif
 
-    presetControl_.handleDeletePreset();
+    spark_dc_->presetControl().handleDeletePreset();
 }
 
 void SparkButtonHandler::btnResetHandler(BfButton *btn,

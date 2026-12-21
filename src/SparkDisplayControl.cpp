@@ -102,7 +102,7 @@ void SparkDisplayControl::showBankAndPresetNum() {
     display_.setTextColor(WHITE);
     display_.setTextSize(4);
 
-    SparkPresetControl &presetControl = SparkPresetControl::getInstance();
+    const SparkPresetControl &presetControl = sparkDC_->presetControl();
     int pendingBank = presetControl.pendingBank();
 
     // Configure numbers as strings
@@ -138,7 +138,7 @@ void SparkDisplayControl::showBankAndPresetNum() {
 
 void SparkDisplayControl::showPresetName() {
 
-    SparkPresetControl &presetControl = SparkPresetControl::getInstance();
+    SparkPresetControl &presetControl = sparkDC_->presetControl();
     const string msg = presetControl.responseMsg();
     int pendingBank = presetControl.pendingBank();
     int activeBank = presetControl.activeBank();
@@ -208,7 +208,7 @@ void SparkDisplayControl::showFX_SecondaryName() {
     int secondaryLinePosY = 50;
 
     OperationMode opMode = sparkDC_->operationMode();
-    SparkPresetControl &presetControl = SparkPresetControl::getInstance();
+    const SparkPresetControl &presetControl = sparkDC_->presetControl();
     Preset presetFromApp = presetControl.appReceivedPreset();
 
     secondaryLineText = "";
@@ -359,7 +359,7 @@ void SparkDisplayControl::showModeModifier() {
 
     OperationMode opMode = sparkDC_->operationMode();
     SubMode subMode = sparkDC_->subMode();
-    SparkPresetControl &presetControl = SparkPresetControl::getInstance();
+    const SparkPresetControl &presetControl = sparkDC_->presetControl();
 
     // Change to subMode
     if (opMode == SPARK_MODE_APP && subMode == SUB_MODE_FX) {
@@ -427,7 +427,7 @@ void SparkDisplayControl::showConnection() {
 // 0-4095 for 0v-3.3v
 void SparkDisplayControl::showBatterySymbol() {
 
-    SparkStatus &statusObject = SparkStatus::getInstance();
+    const SparkStatus &statusObject = sparkDC_->status();
     // Display the Battery symbols
     int xPosSymbol = (display_.width() / 2.0);
     int yPosSymbol = 11;
@@ -656,7 +656,7 @@ void SparkDisplayControl::showTunerGraphic() {
 }
 
 void SparkDisplayControl::showVolumeBar() {
-    SparkStatus &statusObject = SparkStatus::getInstance();
+    const SparkStatus &statusObject = sparkDC_->status();
     float volume = statusObject.inputVolume();
 
     display_.setTextSize(1);
@@ -719,7 +719,7 @@ void SparkDisplayControl::update(bool isInitBoot) {
         showPressedKey();
         showKeyboardLayout();
     } else if (subMode == SUB_MODE_TUNER) {
-        SparkStatus &statusObject = SparkStatus::getInstance();
+        const SparkStatus &statusObject = sparkDC_->status();
         currentNote = statusObject.noteString();
         noteOffsetCents = statusObject.noteOffsetCents();
 
@@ -728,12 +728,9 @@ void SparkDisplayControl::update(bool isInitBoot) {
         showTunerGraphic();
 
     } else {
-        // SparkPresetControl &presetControl = SparkPresetControl::getInstance();
-        SparkStatus &statusObject = SparkStatus::getInstance();
-        isVolumeChanged = statusObject.isVolumeChanged();
+        isVolumeChanged = sparkDC_->takeVolumeChanged();
         if (isVolumeChanged) {
             volumeChangedTimestamp = millis();
-            statusObject.resetVolumeUpdateFlag();
         }
         unsigned int now = millis();
         if (now - volumeChangedTimestamp <= showVolumeChangedInterval) {
@@ -854,7 +851,7 @@ void SparkDisplayControl::drawInvertBitmapColor(int16_t x, int16_t y,
 
 void SparkDisplayControl::logDisplay() {
     if (millis() - lastLogTimestamp > logInterval) {
-        SparkPresetControl &presetControl = SparkPresetControl::getInstance();
+        const SparkPresetControl &presetControl = sparkDC_->presetControl();
 
         DEBUG_PRINTLN("Display status:");
         DEBUG_PRINTLN("Current Preset settings:");

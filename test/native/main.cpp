@@ -2,10 +2,14 @@
 #include "src/SparkLooperControl.h"
 #include "src/SparkInputQueue.h"
 #include "src/SparkCommandQueue.h"
+#include "src/SparkBankNavigation.h"
+#include "src/SparkConnectionAttempt.h"
 #include "src/SparkModeConfig.h"
+#include "src/SparkNotificationSubscription.h"
 #include "src/SparkPresetBuilder.h"
 #include "src/SparkPresetJson.h"
 #include "src/SparkPresetPoller.h"
+#include "src/SparkPresetSelection.h"
 #include "src/SparkStatus.h"
 #include "src/SparkStreamReader.h"
 
@@ -23,6 +27,30 @@ static void check(bool condition, const char *description) {
     }
 }
 
+static MessageProcessStatus processAndApply(SparkStreamReader &reader, SparkStatus &status,
+                                            ByteVector &block) {
+    const MessageProcessStatus result = reader.processBlock(block);
+    if (result == MSG_PROCESS_RES_COMPLETE || result == MSG_PROCESS_RES_REQUEST) {
+        reader.event().applyTo(status);
+    }
+    return result;
+}
+
+static ByteVector protocolFrame(byte sequence, byte cmd, byte subcmd, const ByteVector &payload) {
+    ByteVector frame = {0xF0, 0x01, sequence, 0x00, cmd, subcmd};
+    for (size_t start = 0; start < payload.size(); start += 7) {
+        const size_t count = std::min<size_t>(7, payload.size() - start);
+        byte highBits = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (payload[start + i] & 0x80) highBits |= 1U << i;
+        }
+        frame.push_back(highBits);
+        for (size_t i = 0; i < count; ++i) frame.push_back(payload[start + i] & 0x7F);
+    }
+    frame.push_back(0xF7);
+    return frame;
+}
+
 static void testPresetRequestEncoding() {
     SparkMessage message;
     const vector<CmdData> blocks = message.getCurrentPresetNum(8);
@@ -38,10 +66,13 @@ static void testRequestDecoding() {
     SparkStatus first;
     SparkStatus second;
     SparkMessage message;
-    SparkStreamReader reader(first);
+    SparkStreamReader reader;
     ByteVector block = message.getCurrentPresetNum(8)[0].data;
     check(reader.processBlock(block) == MSG_PROCESS_RES_REQUEST,
           "a preset-number request is recognized");
+    check(first.lastMessageType() == MSG_TYPE_NONE,
+          "decoding an event does not mutate application state");
+    reader.event().applyTo(first);
     check(first.lastMessageType() == MSG_REQ_CURR_PRESET_NUM,
           "the request is decoded to the expected message type");
     check(first.lastMessageNum() == 8,
@@ -51,35 +82,35 @@ static void testRequestDecoding() {
 }
 
 static void testFragmentedRequest() {
-    SparkStatus::getInstance().resetStatus();
+    SparkStatus status;
     SparkMessage message;
     SparkStreamReader reader;
     ByteVector block = message.getCurrentPresetNum(8)[0].data;
     ByteVector first(block.begin(), block.begin() + 19);
     ByteVector middle(block.begin() + 19, block.begin() + 21);
     ByteVector last(block.begin() + 21, block.end());
-    check(reader.processBlock(first) == MSG_PROCESS_RES_INCOMPLETE,
+    check(processAndApply(reader, status, first) == MSG_PROCESS_RES_INCOMPLETE,
           "a partial message header remains incomplete");
-    check(reader.processBlock(middle) == MSG_PROCESS_RES_INCOMPLETE,
+    check(processAndApply(reader, status, middle) == MSG_PROCESS_RES_INCOMPLETE,
           "a continuation without an end marker remains incomplete");
-    check(reader.processBlock(last) == MSG_PROCESS_RES_REQUEST,
+    check(processAndApply(reader, status, last) == MSG_PROCESS_RES_REQUEST,
           "a fragmented request is reassembled");
-    check(SparkStatus::getInstance().lastMessageType() == MSG_REQ_CURR_PRESET_NUM,
+    check(status.lastMessageType() == MSG_REQ_CURR_PRESET_NUM,
           "fragmented request retains its command");
 }
 
 static void testEmptyAndShortBlocks() {
-    SparkStatus::getInstance().resetStatus();
+    SparkStatus status;
     SparkStreamReader reader;
     ByteVector empty;
     ByteVector shortBlock = {0xF0, 0x01, 0xF7};
-    check(reader.processBlock(empty) == MSG_PROCESS_RES_INCOMPLETE,
+    check(processAndApply(reader, status, empty) == MSG_PROCESS_RES_INCOMPLETE,
           "empty input is ignored");
-    check(reader.processBlock(shortBlock) == MSG_PROCESS_RES_INVALID,
+    check(processAndApply(reader, status, shortBlock) == MSG_PROCESS_RES_INVALID,
           "a short frame is rejected");
     SparkMessage message;
     ByteVector valid = message.getCurrentPresetNum(8)[0].data;
-    check(reader.processBlock(valid) == MSG_PROCESS_RES_REQUEST,
+    check(processAndApply(reader, status, valid) == MSG_PROCESS_RES_REQUEST,
           "the parser recovers after rejecting a short frame");
 }
 
@@ -87,25 +118,117 @@ static void testMalformedPayloadDoesNotChangeStatus() {
     SparkStatus status;
     status.note() = 4;
     status.noteOffset() = 0.25f;
-    SparkStreamReader reader(status);
+    SparkStreamReader reader;
     ByteVector truncated = {0xF0, 0x01, 0x12, 0x00, 0x03, 0x64, 0xF7};
-    check(reader.processBlock(truncated) == MSG_PROCESS_RES_INVALID,
+    check(processAndApply(reader, status, truncated) == MSG_PROCESS_RES_INVALID,
           "a complete frame with a truncated tuner payload is rejected");
     check(status.note() == 4 && status.noteOffset() == 0.25f &&
               status.lastMessageType() == MSG_TYPE_NONE,
           "a malformed payload does not update application status");
     ByteVector shortChunk = {0xF0, 0x01, 0x12, 0x00, 0x03, 0x01, 0x00, 0x01, 0x00, 0xF7};
-    check(reader.processBlock(shortChunk) == MSG_PROCESS_RES_INVALID,
+    check(processAndApply(reader, status, shortChunk) == MSG_PROCESS_RES_INVALID,
           "a truncated multi-chunk header is rejected");
     ByteVector oversized(SparkProtocolLimits::MAX_BUFFERED_BYTES + 1, 0);
     oversized[0] = 0xF0;
     oversized[1] = 0x01;
-    check(reader.processBlock(oversized) == MSG_PROCESS_RES_INVALID,
+    check(processAndApply(reader, status, oversized) == MSG_PROCESS_RES_INVALID,
           "an oversized incomplete frame is rejected");
     SparkMessage message;
     ByteVector valid = message.getCurrentPresetNum(8)[0].data;
-    check(reader.processBlock(valid) == MSG_PROCESS_RES_REQUEST,
+    check(processAndApply(reader, status, valid) == MSG_PROCESS_RES_REQUEST,
           "the parser recovers after malformed payloads");
+}
+
+static void testDecodedEventApplication() {
+    SparkStatus status;
+    SparkStreamReader reader;
+    SparkMessage message;
+    status.currentPresetNumber() = 1;
+    ByteVector block = message.sendHWPresetNumber(3)[0].data;
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.currentPresetNumber() == 1 && !status.isPresetNumberUpdated(),
+          "an unchanged hardware preset does not set the update flag");
+
+    block = message.changeHardwarePreset(4, 2)[0].data;
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.currentPresetNumber() == 2 && status.isPresetNumberUpdated(),
+          "a hardware preset event updates the selected preset");
+    status.resetPresetNumberUpdateFlag();
+    ByteVector first = protocolFrame(5, 0x03, 0x10, {0, 0});
+    ByteVector second = protocolFrame(6, 0x03, 0x10, {0, 1});
+    first.insert(first.end(), second.begin(), second.end());
+    check(processAndApply(reader, status, first) == MSG_PROCESS_RES_COMPLETE &&
+              status.currentPresetNumber() == 2 && status.isPresetNumberUpdated(),
+          "multiple preset changes retain an update even when the final value is unchanged");
+    status.resetPresetNumberUpdateFlag();
+    block = protocolFrame(7, 0x03, 0x27, {0, 0});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.currentPresetNumber() == 2 && !status.isPresetNumberUpdated(),
+          "a store-preset response does not change the active hardware preset");
+
+    status.currentEffect().parameters.push_back({});
+    block = message.turnEffectOnOff(8, "Drive", true)[0].data;
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.currentEffect().name == "Drive" && status.currentEffect().isOn &&
+              status.currentEffect().parameters.size() == 1 && status.isEffectUpdated(),
+          "an effect event preserves unrelated effect data");
+
+    status.currentLooperSetting().barsIndex = 5;
+    status.currentLooperSetting().changePending = true;
+    block = protocolFrame(9, 0x03, 0x76,
+                          {110, 3, 8, 0xC3, 0xC2, 0xC3, 0xCD, 0x12, 0x34});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.currentLooperSetting().bpm == 110 && status.currentLooperSetting().bars == 8 &&
+              status.currentLooperSetting().barsIndex == 5 && status.currentLooperSetting().changePending &&
+              status.currentLooperSetting().maxDuration == 0x1234 && status.isLooperSettingUpdated(),
+          "looper settings events preserve local setting state");
+    block = protocolFrame(9, 0x03, 0x75, {2});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.lastLooperCommand() == 2, "looper command events retain the command");
+    block = protocolFrame(9, 0x03, 0x78, {110, 4, 8, 3, 0, 0});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.numberOfLoops() == 3, "looper status events retain the loop count");
+    block = protocolFrame(9, 0x03, 0x77, {0xCA, 0x3F, 0, 0, 0});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              std::fabs(status.measure() - 0.5f) < 0.0001f,
+          "looper measure events retain the current position");
+
+    block = protocolFrame(10, 0x03, 0x64, {3, 0xCA, 0x3F, 0, 0, 0});
+    check(reader.processBlock(block) == MSG_PROCESS_RES_COMPLETE && status.note() == 0,
+          "a decoded tuner event remains separate from application state");
+    reader.event().applyTo(status);
+    check(status.note() == 3 && std::fabs(status.noteOffset() - 0.5f) < 0.0001f,
+          "applying a tuner event updates its note and offset");
+    status.note() = 9;
+    reader.event().applyTo(status);
+    check(status.note() == 9, "a protocol event is applied only once");
+
+    block = protocolFrame(11, 0x03, 0x6B, {0xCA, 0x3F, 0x40, 0, 0});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              std::fabs(status.inputVolume() - 0.75f) < 0.0001f && status.isVolumeChanged(),
+          "input-volume events update the volume indicator");
+    block = protocolFrame(12, 0x03, 0x11, {5, 0xA5, 'S', 'p', 'a', 'r', 'k'});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.ampName() == "Spark", "amp-name events retain the decoded name");
+    block = message.sendSerialNumber(13)[0].data;
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.ampSerialNumber() == "S999C999B999",
+          "serial-number events retain the decoded serial");
+    block = protocolFrame(14, 0x03, 0x2A, {0x94, 1, 0xCC, 0x8F, 0xCC, 0xD5, 4});
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.hwChecksums() == ByteVector({1, 0x8F, 0xD5, 4}),
+          "checksum events retain all hardware preset checksums");
+    block = message.sendAmpStatus(15)[0].data;
+    check(processAndApply(reader, status, block) == MSG_PROCESS_RES_COMPLETE &&
+              status.ampBatteryLevel() == 0x0FA9 && !status.isAmpBatteryPowered(),
+          "amp-status events retain battery information");
+
+    status.note() = 7;
+    first = protocolFrame(16, 0x03, 0x64, {2, 0xCA, 0x3F, 0, 0, 0});
+    second = protocolFrame(17, 0x03, 0x64, {3});
+    first.insert(first.end(), second.begin(), second.end());
+    check(processAndApply(reader, status, first) == MSG_PROCESS_RES_INVALID && status.note() == 7,
+          "a malformed later command cannot apply an earlier decoded event");
 }
 
 static void testAcknowledgmentEncoding() {
@@ -118,20 +241,34 @@ static void testAcknowledgmentEncoding() {
     check(blocks.size() == 1 && blocks[0].data == expected,
           "AMP acknowledgment contains the expected direction and command");
 
-    SparkStatus::getInstance().resetStatus();
+    SparkStatus status;
     SparkStreamReader reader;
     ByteVector intermediate = {0xF0, 0x01, 0x12, 0x00, 0x05, 0x01, 0xF7};
-    check(reader.processBlock(intermediate) == MSG_PROCESS_RES_COMPLETE,
+    check(processAndApply(reader, status, intermediate) == MSG_PROCESS_RES_COMPLETE,
           "an intermediate acknowledgment is recognized");
     AckData ack = reader.getLastAckAndEmpty();
     check(ack.msgNum == 0x12 && ack.cmd == 0x05 && ack.subcmd == 0x01,
           "intermediate acknowledgment metadata is retained");
     ByteVector finalAck = blocks[0].data;
-    check(reader.processBlock(finalAck) == MSG_PROCESS_RES_COMPLETE,
+    check(processAndApply(reader, status, finalAck) == MSG_PROCESS_RES_COMPLETE,
           "a final acknowledgment is recognized");
     ack = reader.getLastAckAndEmpty();
     check(ack.msgNum == 0x12 && ack.cmd == 0x04 && ack.subcmd == 0x15,
           "final acknowledgment metadata is retained");
+
+    finalAck = blocks[0].data;
+    check(reader.processBlock(finalAck) == MSG_PROCESS_RES_COMPLETE,
+          "an acknowledgment can be pending before a disconnect");
+    reader.clearMessageBuffer();
+    check(reader.getLastAckAndEmpty().cmd == 0,
+          "clearing the reader discards an unconsumed acknowledgment");
+
+    ByteVector ackFrame = protocolFrame(0x12, 0x04, 0x15, {});
+    ByteVector malformed = protocolFrame(0x12, 0x03, 0x64, {3});
+    ackFrame.insert(ackFrame.end(), malformed.begin(), malformed.end());
+    check(reader.processBlock(ackFrame) == MSG_PROCESS_RES_INVALID &&
+              reader.getLastAckAndEmpty().cmd == 0,
+          "an invalid later command discards acknowledgments from the same input");
 }
 
 static void testPresetJson() {
@@ -152,18 +289,18 @@ static void testPresetJson() {
           "the checksum and original JSON are retained");
 
     for (MessageDirection direction : {DIR_TO_SPARK, DIR_FROM_SPARK}) {
-        SparkStatus::getInstance().resetStatus();
+        SparkStatus decodedStatus;
         SparkMessage message;
         SparkStreamReader reader;
         vector<CmdData> blocks = message.changePreset(preset, direction, 4);
         check(blocks.size() > 1, "the preset produces a multi-block message");
         MessageProcessStatus status = MSG_PROCESS_RES_INCOMPLETE;
         for (CmdData &block : blocks) {
-            status = reader.processBlock(block.data);
+            status = processAndApply(reader, decodedStatus, block.data);
         }
         check(status == MSG_PROCESS_RES_COMPLETE,
               "the multi-block preset is reassembled");
-        const Preset &decoded = SparkStatus::getInstance().currentPreset();
+        const Preset &decoded = decodedStatus.currentPreset();
         check(decoded.name == preset.name && decoded.pedals.size() == preset.pedals.size(),
               "the multi-block preset preserves its name and pedals");
         check(decoded.pedals[3].name == "Plexi" &&
@@ -171,7 +308,7 @@ static void testPresetJson() {
               "the multi-block preset preserves effect parameters");
 
         SparkStatus cleanStatus;
-        SparkStreamReader missingFirst(cleanStatus);
+        SparkStreamReader missingFirst;
         blocks = message.changePreset(preset, direction, 4);
         ByteVector wire;
         for (const auto &block : blocks) {
@@ -180,7 +317,7 @@ static void testPresetJson() {
         auto lastStart = std::find(wire.rbegin(), wire.rend(), 0xF0);
         check(lastStart != wire.rend(), "the preset contains a final chunk");
         ByteVector finalChunk(lastStart.base() - 1, wire.end());
-        check(missingFirst.processBlock(finalChunk) == MSG_PROCESS_RES_INVALID &&
+        check(processAndApply(missingFirst, cleanStatus, finalChunk) == MSG_PROCESS_RES_INVALID &&
                   cleanStatus.currentPreset().isEmpty,
               "a final preset chunk without preceding chunks is rejected");
     }
@@ -221,6 +358,7 @@ static void testModeConfig() {
 
 static void testLooperTiming() {
     SparkLooperControl looper;
+    SparkLooperControl independent;
     nativeMillis = 0;
     looper.resetStatus();
     looper.start();
@@ -230,6 +368,8 @@ static void testLooperTiming() {
     looper.tick(500);
     check(looper.beatOnOff() && looper.currentBeat() == 2,
           "the next half-beat advances the beat");
+    check(independent.currentBeat() == 1 && independent.currentBar() == 1,
+          "advancing one looper does not affect another");
     looper.tick(2000);
     check(looper.currentBeat() == 1 && looper.currentBar() == 2,
           "delayed ticks catch up through the next bar");
@@ -330,14 +470,23 @@ static void testPresetStorage() {
     std::ostringstream contents;
     contents << input.rdbuf();
     MemoryPresetStorage storage;
+    string ampSerial = "AMP1";
     storage.files["/old.json"] = contents.str();
     storage.files["/PresetList.txt"] = "-- Bank 1\nold.json\n";
     storage.files["/PresetListUUIDs.txt"] = "-- Bank 1\nold.json old-uuid\n";
-    SparkPresetBuilder builder(storage);
+    SparkPresetBuilder builder(storage, ampSerial);
     builder.init();
     Preset old = builder.getPreset(1, 1);
     check(!old.isEmpty && old.name == "Dookie Sound - Green Day",
           "the real preset builder loads JSON through the storage seam");
+    builder.insertHWPreset(0, old);
+    check(storage.exists("/HW1_AMP1.json"), "hardware preset cache uses the injected amp serial");
+    ampSerial = "AMP2";
+    builder.initHWPresets();
+    check(builder.isHWPresetMissing(1), "hardware preset caches are isolated by amp serial");
+    ampSerial = "AMP1";
+    builder.initHWPresets();
+    check(!builder.isHWPresetMissing(1), "changing amp serial reloads the matching hardware cache");
     Preset copy = old;
     copy.uuid = "new-uuid";
     check(builder.storePreset(copy, 1, 1) == STORE_PRESET_OK,
@@ -364,7 +513,7 @@ static void testPresetStorage() {
     check(builder.storePreset(copy, 1, 1) != STORE_PRESET_OK &&
           storage.exists("/.ignitron-preset-update"),
           "a failed rollback leaves recovery pending");
-    SparkPresetBuilder retry(storage);
+    SparkPresetBuilder retry(storage, ampSerial);
     retry.init();
     check(storage.files["/PresetList.txt"] == oldList &&
           storage.files["/PresetListUUIDs.txt"] == oldUuids &&
@@ -375,7 +524,7 @@ static void testPresetStorage() {
     storage.files["/.ignitron-preset-uuids.bak"] = oldUuids;
     storage.files["/.ignitron-preset-update"] = "1";
     storage.files["/PresetList.txt"] = "interrupted";
-    SparkPresetBuilder restarted(storage);
+    SparkPresetBuilder restarted(storage, ampSerial);
     restarted.init();
     check(storage.files["/PresetList.txt"] == oldList &&
           storage.files["/PresetListUUIDs.txt"] == oldUuids &&
@@ -395,7 +544,7 @@ static void testPresetStorage() {
     MemoryPresetStorage legacy;
     legacy.files["/old.json"] = contents.str();
     legacy.files["/PresetList.txt"] = "old.json\n";
-    SparkPresetBuilder legacyBuilder(legacy);
+    SparkPresetBuilder legacyBuilder(legacy, ampSerial);
     legacyBuilder.init();
     check(legacy.files["/PresetListUUIDs.txt"].find('\n') ==
               legacy.files["/PresetListUUIDs.txt"].rfind('\n'),
@@ -451,11 +600,131 @@ static void testCommandQueue() {
           "transport failures discard the interrupted command");
 }
 
+static void testBankNavigation() {
+    int bank = 0;
+    int hardware = 0;
+    SparkBankNavigation::increase(bank, hardware, 2, 2, SPARK_MODE_APP);
+    check(bank == 0 && hardware == 1, "bank navigation advances through hardware banks");
+    SparkBankNavigation::increase(bank, hardware, 2, 2, SPARK_MODE_APP);
+    check(bank == 1 && hardware == 1, "bank navigation advances to custom banks");
+    SparkBankNavigation::increase(bank, hardware, 2, 2, SPARK_MODE_APP);
+    SparkBankNavigation::increase(bank, hardware, 2, 2, SPARK_MODE_APP);
+    check(bank == 0 && hardware == 0, "bank navigation wraps to the first hardware bank");
+    SparkBankNavigation::decrease(bank, hardware, 2, 2, SPARK_MODE_APP);
+    check(bank == 2 && hardware == 1, "reverse navigation wraps to the last custom bank");
+    bank = 1;
+    hardware = 0;
+    SparkBankNavigation::decrease(bank, hardware, 2, 1, SPARK_MODE_AMP);
+    check(bank == 2, "AMP mode skips the hardware bank when navigating backward");
+    SparkBankNavigation::increase(bank, hardware, 2, 1, SPARK_MODE_AMP);
+    check(bank == 1, "AMP mode wraps to the first custom bank");
+}
+
+static void testConnectionAttempt() {
+    SparkConnectionAttempt connection;
+    check(connection.takeResult() == SparkConnectionAttempt::IDLE,
+          "the connection starts idle");
+    check(connection.begin() && !connection.begin() &&
+          connection.takeResult() == SparkConnectionAttempt::RUNNING,
+          "only one connection attempt can be active");
+    connection.finish(true);
+    check(connection.takeResult() == SparkConnectionAttempt::SUCCEEDED &&
+          connection.takeResult() == SparkConnectionAttempt::IDLE,
+          "a successful attempt is delivered once");
+    check(connection.begin(), "another attempt can start after completion");
+    connection.finish(false);
+    check(connection.takeResult() == SparkConnectionAttempt::FAILED &&
+          connection.begin(), "a failure is delivered and permits a retry");
+}
+
+struct FakeNotificationDescriptor {
+    bool succeeds = true;
+    bool written = false;
+    bool writeValue(const uint8_t *value, size_t length, bool response) {
+        written = length == 2 && value[0] == 1 && value[1] == 0 && response;
+        return succeeds;
+    }
+};
+
+struct FakeNotificationCharacteristic {
+    bool canNotifyValue = true;
+    bool hasDescriptor = true;
+    bool subscribeSucceeds = true;
+    bool subscribed = false;
+    FakeNotificationDescriptor descriptor;
+    bool canNotify() const { return canNotifyValue; }
+    FakeNotificationDescriptor *getDescriptor(int id) {
+        return hasDescriptor && id == 0x2902 ? &descriptor : nullptr;
+    }
+    bool subscribe(bool notifications, void (*callback)()) {
+        subscribed = notifications && callback != nullptr;
+        return subscribeSucceeds;
+    }
+};
+
+static void notificationCallback() {}
+
+static void testNotificationSubscription() {
+    FakeNotificationCharacteristic characteristic;
+    check(!subscribeSparkNotifications(static_cast<FakeNotificationCharacteristic *>(nullptr),
+                                       0x2902, notificationCallback),
+          "a missing notification characteristic is rejected");
+    check(subscribeSparkNotifications(&characteristic, 0x2902, notificationCallback) &&
+              characteristic.descriptor.written && characteristic.subscribed,
+          "notification subscription succeeds only after enabling the descriptor");
+    characteristic = FakeNotificationCharacteristic{};
+    characteristic.canNotifyValue = false;
+    check(!subscribeSparkNotifications(&characteristic, 0x2902, notificationCallback) &&
+              !characteristic.subscribed,
+          "a characteristic without notifications is rejected");
+    characteristic = FakeNotificationCharacteristic{};
+    characteristic.hasDescriptor = false;
+    check(!subscribeSparkNotifications(&characteristic, 0x2902, notificationCallback) &&
+              !characteristic.subscribed,
+          "a missing notification descriptor is rejected");
+    characteristic = FakeNotificationCharacteristic{};
+    characteristic.descriptor.succeeds = false;
+    check(!subscribeSparkNotifications(&characteristic, 0x2902, notificationCallback) &&
+              !characteristic.subscribed,
+          "a descriptor write failure prevents subscription");
+    characteristic = FakeNotificationCharacteristic{};
+    characteristic.subscribeSucceeds = false;
+    check(!subscribeSparkNotifications(&characteristic, 0x2902, notificationCallback),
+          "a failed subscription is reported");
+}
+
+static void testPresetSelection() {
+    SparkPresetSelection selection;
+    selection.activePreset_.name = "active";
+    selection.activeBank_ = 1;
+    selection.activePresetNum_ = 2;
+    selection.activeHWBank_ = 0;
+    selection.pendingPreset_.name = "pending";
+    selection.pendingBank_ = 0;
+    selection.pendingPresetNum_ = 4;
+    selection.pendingHWBank_ = 1;
+    check(selection.activePreset_.name == "active" && selection.activeBank_ == 1,
+          "editing a pending preset does not change the active selection");
+    selection.confirm();
+    check(selection.activePreset_.name == "pending" && selection.activeBank_ == 0 &&
+          selection.activePresetNum_ == 4 && selection.activeHWBank_ == 1,
+          "confirming a preset applies the complete pending selection");
+    selection.pendingPreset_.name = "discard";
+    selection.pendingBank_ = 2;
+    selection.pendingPresetNum_ = 1;
+    selection.pendingHWBank_ = 0;
+    selection.revert();
+    check(selection.pendingPreset_.name == "pending" && selection.pendingBank_ == 0 &&
+          selection.pendingPresetNum_ == 4 && selection.pendingHWBank_ == 1,
+          "reverting a preset restores the complete active selection");
+}
+
 int main() {
     testPresetRequestEncoding();
     testRequestDecoding();
     testEmptyAndShortBlocks();
     testMalformedPayloadDoesNotChangeStatus();
+    testDecodedEventApplication();
     testFragmentedRequest();
     testAcknowledgmentEncoding();
     testPresetJson();
@@ -465,6 +734,10 @@ int main() {
     testInputQueue();
     testPresetStorage();
     testCommandQueue();
+    testBankNavigation();
+    testConnectionAttempt();
+    testNotificationSubscription();
+    testPresetSelection();
     std::puts("Native tests passed");
     return 0;
 }

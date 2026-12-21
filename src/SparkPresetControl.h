@@ -3,6 +3,7 @@
 
 #include "SparkPresetBuilder.h"
 #include "SparkPresetPoller.h"
+#include "SparkPresetSelection.h"
 #include "SparkLittleFsPresetStorage.h"
 #include "SparkStatus.h"
 #include "SparkTypes.h"
@@ -17,23 +18,24 @@ class SparkDataControl;
 
 class SparkPresetControl {
 public:
-    static SparkPresetControl &getInstance();
+    explicit SparkPresetControl(SparkStatus &status);
+    ~SparkPresetControl();
     SparkPresetControl(const SparkPresetControl &) = delete; // Disable copy constructor
     SparkPresetControl &operator=(const SparkPresetControl &) = delete;
 
     void init(SparkDataControl &dataControl);
 
     // Return active or pending preset/bank, set/get active preset number
-    const Preset &activePreset() const { return activePreset_; }
-    const Preset &pendingPreset() const { return pendingPreset_; }
-    const int &activePresetNum() const { return activePresetNum_; }
-    const int &pendingPresetNum() const { return pendingPresetNum_; }
+    const Preset &activePreset() const { return selection_.activePreset_; }
+    const Preset &pendingPreset() const { return selection_.pendingPreset_; }
+    const int &activePresetNum() const { return selection_.activePresetNum_; }
+    const int &pendingPresetNum() const { return selection_.pendingPresetNum_; }
 
-    // int& activePresetNum() {return activePresetNum_;}
-    const int &activeBank() const { return activeBank_; }
-    const int &pendingBank() const { return pendingBank_; }
-    const int &activeHWBank() const { return activeHWBank_; }
-    const int &pendingHWBank() const { return pendingHWBank_; }
+    // int& activePresetNum() {return selection_.activePresetNum_;}
+    const int &activeBank() const { return selection_.activeBank_; }
+    const int &pendingBank() const { return selection_.pendingBank_; }
+    const int &activeHWBank() const { return selection_.activeHWBank_; }
+    const int &pendingHWBank() const { return selection_.pendingHWBank_; }
     const int numberOfHWBanks() const { return presetBuilder.numberOfHWbanks(); }
     const int numberOfBanks() const { return presetBuilder.getNumberOfBanks(); }
     const Preset &appReceivedPreset() const { return appReceivedPreset_; }
@@ -82,23 +84,12 @@ public:
     void validateChecksums(vector<byte> checksums);
 
 private:
-    SparkPresetControl();
-    ~SparkPresetControl();
-
     // PRESET variables
-    Preset activePreset_;
-    Preset pendingPreset_ = activePreset_;
-    int activeBank_ = 0;
-    int pendingBank_ = 0;
-    int activePresetNum_ = 0;
-    int pendingPresetNum_ = 0;
+    SparkPresetSelection selection_;
     bool allHWPresetsAvailable_ = false;
     const string lastPresetFileNamePrefix = "/LastPreset";
 
     // HW variables
-    int activeHWBank_ = 0;
-    int pendingHWBank_ = 0;
-
     // AMP Mode presets
     Preset appReceivedPreset_;
     int presetNumToEdit_ = 0;
@@ -107,11 +98,11 @@ private:
 
     string responseMsg_ = "";
 
+    SparkStatus &statusObject;
     SparkLittleFsPresetStorage presetStorage;
     SparkPresetBuilder presetBuilder;
     SparkPresetPoller presetPoller;
     SparkDataControl *sparkDC = nullptr;
-    SparkStatus &statusObject = SparkStatus::getInstance();
 
     string sparkPresetFileName = "/config/SparkPreset.config";
 

@@ -51,9 +51,6 @@ const string VERSION = "2.0.0";
 
 #define ENABLE_BATTERY_STATUS_INDICATOR
 
-#ifdef ENABLE_BATTERY_STATUS_INDICATOR
-const int BATTERY_VOLTAGE_ADC_PIN = 36;
-
 enum BatteryLevel {
     BATTERY_LEVEL_0,           // 0-10%
     BATTERY_LEVEL_1,           // 10-50%
@@ -61,6 +58,16 @@ enum BatteryLevel {
     BATTERY_LEVEL_3,           // 90-100%
     BATTERY_LEVEL_CHARGING = 9 // when charging (only used for AMP battery)
 };
+
+enum BatteryChargingStatus {
+    BATTERY_CHARGING_STATUS_DISCHARGING,
+    BATTERY_CHARGING_STATUS_POWERED,
+    BATTERY_CHARGING_STATUS_CHARGING,
+    BATTERY_CHARGING_STATUS_FULL_CHARGED
+};
+
+#ifdef ENABLE_BATTERY_STATUS_INDICATOR
+const int BATTERY_VOLTAGE_ADC_PIN = 36;
 
 // only required for Amp battery
 const float BATTERY_MAX_LEVEL = 4096.0;
@@ -88,14 +95,6 @@ const float BATTERY_CAPACITY_VOLTAGE_THRESHOLD_90 = (BATTERY_MIN_LEVEL + (BATTER
 const float BATTERY_CAPACITY_VOLTAGE_THRESHOLD_50 = (BATTERY_MIN_LEVEL + (BATTERY_MAX_LEVEL - BATTERY_MIN_LEVEL) * 0.4);
 const float BATTERY_CAPACITY_VOLTAGE_THRESHOLD_10 = (BATTERY_MIN_LEVEL + (BATTERY_MAX_LEVEL - BATTERY_MIN_LEVEL) * 0.1);
 #endif
-
-// Define BatteryChargingStatus outside of battery type conditionals so it's always available
-enum BatteryChargingStatus {
-    BATTERY_CHARGING_STATUS_DISCHARGING,
-    BATTERY_CHARGING_STATUS_POWERED,
-    BATTERY_CHARGING_STATUS_CHARGING,
-    BATTERY_CHARGING_STATUS_FULL_CHARGED
-};
 
 #endif
 

@@ -13,8 +13,8 @@ void SparkPresetBuilder::updatePresetListUUID(int bnk, int pre, string uuid) {
     presetUUIDs[uuid] = make_pair(bnk, pre);
 }
 
-SparkPresetBuilder::SparkPresetBuilder(SparkPresetStorage &storage)
-    : storage_(storage), presetBanksNames{} {
+SparkPresetBuilder::SparkPresetBuilder(SparkPresetStorage &storage, string &ampSerialNumber)
+    : storage_(storage), ampSerialNumber_(ampSerialNumber), presetBanksNames{} {
 }
 
 void SparkPresetBuilder::init() {
@@ -183,7 +183,7 @@ void SparkPresetBuilder::initHWPresets() {
     resetHWPresets();
     // Read HWPresets from file, if present
     for (int presetNum = 1; presetNum <= numberOfHWPresets_; presetNum++) {
-        string filename = "HW" + to_string(presetNum) + "_" + SparkStatus::getInstance().ampSerialNumber() + ".json";
+        string filename = "HW" + to_string(presetNum) + "_" + ampSerialNumber_ + ".json";
         Preset hwPreset = readPresetFromFile(filename);
         if (!(hwPreset.isEmpty)) {
             hwPresets.at(presetNum - 1) = hwPreset;
@@ -429,7 +429,7 @@ void SparkPresetBuilder::insertHWPreset(int number, const Preset &preset) {
         return;
     }
     hwPresets.at(number) = preset;
-    string filename = "HW" + to_string(number + 1) + "_" + SparkStatus::getInstance().ampSerialNumber();
+    string filename = "HW" + to_string(number + 1) + "_" + ampSerialNumber_;
     processFilename(filename, preset, true);
     string uuid = preset.uuid;
     updatePresetListUUID(0, number + 1, uuid);

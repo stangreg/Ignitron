@@ -1,235 +1,133 @@
-/*
- * SparkBTControl.h
- *
- *  Created on: 19.08.2021
- *      Author: stangreg
- */
-
 #ifndef SPARKBLECONTROL_H_
 #define SPARKBLECONTROL_H_
 
-#include "Config_Definitions.h"
+#include "SparkClassicTransport.h"
+#include "SparkConnectionAttempt.h"
 #include "SparkTypes.h"
-#include <Arduino.h>
-#include <BluetoothSerial.h>
 #include <NimBLEDevice.h>
 #include <atomic>
-#include <string>
-#include <vector>
 
-using namespace std;
-
-// Service and characteristics UUIDs of Spark Amp
-
-using ByteVector = vector<byte>;
-
-// Forward declaration of Callbacks classes, does nothing special, only default actions
-// class ClientCallbacks: public NimBLEClientCallbacks {};
-
-class SparkBTControl : public NimBLEAdvertisedDeviceCallbacks,
-                       NimBLECharacteristicCallbacks,
-                       NimBLEServerCallbacks,
-                       NimBLEClientCallbacks {
+class SparkBLEClient : public NimBLEAdvertisedDeviceCallbacks,
+                       public NimBLEClientCallbacks {
 public:
-    SparkBTControl(void (*dataCallback)(ByteVector &), void (*disconnectCallback)());
-    virtual ~SparkBTControl();
-
-    /**
-     * @brief  Checks if a Spark amp has been found to connect
-     *
-     * When scanning for devices in APP mode, this function can be used
-     * to check if a Spark Amp has been found to connect
-     *
-     *
-     * @return TRUE if found
-     */
-    const bool isConnectionFound() const {
-        return isConnectionFound_;
-    }
-    /**
-     * @brief  To check if Ignitron is connected to the Spark Amp
-     *
-     * This is used in a loop to check if the connection to the Spark Amp is active
-     *
-     *
-     * @return TRUE if connected
-     */
-    const bool isAmpConnected() const {
-        return isAmpConnected_;
-    }
-    /**
-     * @brief  To check if the Spark App is connected to Ignitron
-     *
-     * This is used in a loop to check if the connection to the Spark App is active
-     *
-     *
-     * @return TRUE if connected
-     */
-    const bool isAppConnected() const {
-        return isAppConnectedBLE_ || isAppConnectedSerial_;
-    }
+    ~SparkBLEClient();
+    void init(notify_callback callback);
+    void startScan();
+    void stopScan();
+    bool isScanning() const { return NimBLEDevice::getScan()->isScanning(); }
+    bool isConnectionFound() const { return isConnectionFound_; }
+    bool isConnected() const { return isAmpConnected_ && connectionReady_; }
     bool takeAmpNameRequest() { return ampNameRequestPending_.exchange(false); }
     bool takeScanRestartRequest() { return scanRestartPending_.exchange(false); }
-    bool hasSparkPeer() const;
-    void disconnectSparkPeer();
-    /**
-     * @brief  Initiates connection to the Spark Amp
-     *
-     * After a connection has been found, this function can be used to
-     * establish a connection to the Spark Amp
-     *
-     *
-     * @return TRUE if connection was successful
-     */
-    bool connectToServer();
-    /**
-     * @brief  Subscribe to notifications from Spark Amp.
-     *
-     * This is called by SparkDataControl so it gets notified when the Spark Amp
-     * returns messages to Ignitron
-     *
-     * @param notifyCallback Function to be called when notifications are received
-     *
-     * @return TRUE if successful
-     */
-    bool subscribeToNotifications(notify_callback notifyCallback = nullptr);
-    /**
-     * @brief  Send messages via BLE to Spark Amp or App
-     *
-     * Send messages/commands/acknowledgements to the Spark Amp and App
-     * This will trigger a change in the Spark Amp setting.
-     *
-     * @param cmd vector of byte vectors containing the messages. Each byte vector is a chunk to be sent to Spark Amp/App
-     * @param response indicate if a response is expected. Always false in this case
-     *
-     * @return TRUE if successful
-     */
-    bool writeBLE(ByteVector &cmd, bool withDelay = false, bool response = false);
-    /**
-     * @brief  Initializes Ignitron BLE as client to connect to the Spark Amp
-     *
-     * Sets up the BLE connection and initiates a scan for the Spark Amp. When
-     * servers have been found, the notifyCallback function is called back.
-     *
-     * @param notifyCallback function called back when servers are found
-     *
-     */
-    void initBLE(notify_callback notifyCallback = nullptr);
-    /**
-     * @brief  Starts a scan for servers to connect to.
-     *
-     * Initiates a scan for servers. To be called when not connected to a server
-     *
-     */
-    void startScan();
-
-    /**
-     * @brief  Checks if a scan is currently running
-     *
-     * @return TRUE if scan is running
-     */
-    const bool isScanning() const {
-        return NimBLEDevice::getScan()->isScanning();
-    }
-
-    /**
-     * @brief  Stops a running scan.
-     *
-     * Stops a scan for servers. Has to be called before establishing a connection to a server
-     *
-     */
-    void stopScan();
-
-    /**
-     * @brief  Starts Ignitron BLE as server.
-     *
-     * This enables the Spark App to connect to Ignitron to send presets.
-     *
-     */
-    void startServer();
-    /**
-     * @brief  Notifies Spark App for any new messages
-     *
-     * This is used to notify Spark App mainly during the initiation of a connection
-     * so that the Spark App can connect to Ignitron
-     *
-     */
-    void notifyClients(const vector<CmdData> &msg);
-
-    void stopBLEServer();
-
-    void startBTSerial();
-    void stopBTSerial();
-
-    bool byteAvailable() {
-        if (btSerial != NULL) {
-            return btSerial->available();
-        } else
-            return false;
-    }
-    byte readByte() {
-        if (btSerial != NULL) {
-            return btSerial->read();
-        } else
-            return false;
-    }
-
-    void setMaxBleMsgSize(int size) {
-        if (size > 0)
-            bleMaxMsgSize_ = size;
+    bool startConnection();
+    SparkConnectionAttempt::State takeConnectionResult() { return connectionAttempt_.takeResult(); }
+    bool write(ByteVector &data, bool withDelay, bool response);
+    bool hasPeer() const;
+    void disconnect();
+    void setMaxMessageSize(int size) {
+        if (size > 0) bleMaxMsgSize_ = size;
     }
 
 private:
-    const string SPARK_BLE_SERVICE_UUID = "FFC0";
-    const string SPARK_BLE_WRITE_CHAR_UUID = "FFC1";
-    const string SPARK_BLE_NOTIF_CHAR_UUID = "FFC2";
+    static void scanEndedCB(NimBLEScanResults results);
+    static void connectionTask(void *context);
+    bool connect();
+    bool subscribe();
+    void onResult(NimBLEAdvertisedDevice *device) override;
+    void onConnect(NimBLEClient *client) override;
+    void onDisconnect(NimBLEClient *client) override;
 
-    /** Create a single global instance of the callback class to be used by all clients */
-    // static ClientCallbacks clientCB;
-    NimBLEAdvertisedDevice *advDevice_;
+    const string serviceUuid_ = "FFC0";
+    const string writeUuid_ = "FFC1";
+    const string notificationUuid_ = "FFC2";
+    NimBLEAdvertisedDevice *advDevice_ = nullptr;
     NimBLEClient *client_ = nullptr;
-
-    BluetoothSerial *btSerial = nullptr;
-    const string btNameBle = "Spark 40 BLE";      // Spark 40 BLE
-    const string btNameSerial = "Spark 40 Audio"; // Spark 40 Audio
-
     std::atomic<bool> isAmpConnected_{false};
+    std::atomic<bool> connectionReady_{false};
     std::atomic<bool> isConnectionFound_{false};
-    // isClientConnected will be set when a client is connected to ESP in AMP mode
-    std::atomic<bool> isAppConnectedBLE_{false};
-    static std::atomic<bool> isAppConnectedSerial_;
     std::atomic<bool> ampNameRequestPending_{false};
     std::atomic<bool> scanRestartPending_{false};
-    notify_callback notifyCB_;
-
-    const uint32_t kScanTime = 0; /** 0 = scan forever */
-    const uint8_t kNotificationOn[2] = {0x1, 0x0};
+    SparkConnectionAttempt connectionAttempt_;
+    notify_callback notifyCB_ = nullptr;
+    const uint32_t scanTime_ = 0;
     int bleMaxMsgSize_ = 0x64;
+};
 
-    static void scanEndedCB(NimBLEScanResults results);
-    void onResult(NimBLEAdvertisedDevice *advertisedDevice);
-    void setAdvertisedDevice(NimBLEAdvertisedDevice *device);
-    void onDisconnect(NimBLEClient *client);
-    void onConnect(NimBLEClient *client);
+class SparkBLEServer : public NimBLECharacteristicCallbacks,
+                       public NimBLEServerCallbacks {
+public:
+    SparkBLEServer(void (*dataCallback)(ByteVector &), void (*disconnectCallback)());
+    void start();
+    void stop();
+    void notify(const vector<CmdData> &messages);
+    bool isConnected() const { return isAppConnected_; }
+    bool hasPeer() const;
+    void disconnect();
 
-    // Server mode functions
+private:
+    void onWrite(NimBLECharacteristic *characteristic) override;
+    void onSubscribe(NimBLECharacteristic *characteristic,
+                     ble_gap_conn_desc *desc, uint16_t subValue) override;
+    void onConnect(NimBLEServer *server, ble_gap_conn_desc *desc) override;
+    void onDisconnect(NimBLEServer *server) override;
+
+    const string serviceUuid_ = "FFC0";
+    const string writeUuid_ = "FFC1";
+    const string notificationUuid_ = "FFC2";
+    const string deviceName_ = "Spark 40 BLE";
     NimBLEServer *server_ = nullptr;
     NimBLEService *sparkService_ = nullptr;
     NimBLECharacteristic *sparkWriteCharacteristic_ = nullptr;
     NimBLECharacteristic *sparkNotificationCharacteristic_ = nullptr;
     NimBLEAdvertising *advertising_ = nullptr;
-
+    std::atomic<bool> isAppConnected_{false};
     void (*dataCallback_)(ByteVector &);
-    static void (*disconnectCallback_)();
-    void onWrite(NimBLECharacteristic *characteristic);
-    void onSubscribe(NimBLECharacteristic *characteristic,
-                     ble_gap_conn_desc *desc, uint16_t subValue);
-    void onConnect(NimBLEServer *server, ble_gap_conn_desc *desc);
-    void onDisconnect(NimBLEServer *server);
-
-    static void serialCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param);
-
-    int notificationCount = 0;
+    void (*disconnectCallback_)();
 };
 
-#endif /* SPARKBLECONTROL_H_ */
+class SparkBTControl {
+public:
+    SparkBTControl(void (*dataCallback)(ByteVector &), void (*disconnectCallback)())
+        : server_(dataCallback, disconnectCallback), serial_(disconnectCallback) {}
+
+    bool isConnectionFound() const { return client_.isConnectionFound(); }
+    bool isAmpConnected() const { return client_.isConnected(); }
+    bool isAppConnected() const { return server_.isConnected() || serial_.isConnected(); }
+    bool takeAmpNameRequest() { return client_.takeAmpNameRequest(); }
+    bool takeScanRestartRequest() { return client_.takeScanRestartRequest(); }
+    bool startConnection() { return client_.startConnection(); }
+    SparkConnectionAttempt::State takeConnectionResult() { return client_.takeConnectionResult(); }
+    bool writeBLE(ByteVector &data, bool withDelay = false, bool response = false) {
+        return client_.write(data, withDelay, response);
+    }
+    void initBLE(notify_callback callback = nullptr) { client_.init(callback); }
+    void startScan() { client_.startScan(); }
+    void stopScan() { client_.stopScan(); }
+    bool isScanning() const { return client_.isScanning(); }
+    void startServer() { server_.start(); }
+    void stopBLEServer() { server_.stop(); }
+    void startBTSerial() { serial_.start(); }
+    void stopBTSerial() { serial_.stop(); }
+    bool byteAvailable() { return serial_.byteAvailable(); }
+    byte readByte() { return serial_.readByte(); }
+    void setMaxBleMsgSize(int size) { client_.setMaxMessageSize(size); }
+    void notifyClients(const vector<CmdData> &messages) {
+        server_.notify(messages);
+        serial_.notify(messages);
+    }
+    bool hasSparkPeer() const {
+        return client_.hasPeer() || server_.hasPeer() || serial_.isConnected() || serial_.hasClient();
+    }
+    void disconnectSparkPeer() {
+        client_.disconnect();
+        server_.disconnect();
+        serial_.disconnect();
+    }
+
+private:
+    SparkBLEClient client_;
+    SparkBLEServer server_;
+    SparkClassicTransport serial_;
+};
+
+#endif

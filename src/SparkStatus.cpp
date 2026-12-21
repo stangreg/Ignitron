@@ -6,11 +6,6 @@ SparkStatus::SparkStatus() {
 SparkStatus::~SparkStatus() {
 }
 
-SparkStatus &SparkStatus::getInstance() {
-    static SparkStatus INSTANCE;
-    return INSTANCE;
-}
-
 void SparkStatus::resetPresetNumberUpdateFlag() {
     isPresetNumberUpdated_ = false;
 }
@@ -25,10 +20,6 @@ void SparkStatus::resetLooperSettingUpdateFlag() {
 
 void SparkStatus::resetLastMessageType() {
     lastMessageType_ = MSG_TYPE_NONE;
-}
-
-void SparkStatus::resetAcknowledgments() {
-    acknowledgments_.clear();
 }
 
 void SparkStatus::resetVolumeUpdateFlag() {
@@ -48,12 +39,11 @@ void SparkStatus::resetStatus() {
     isPresetNumberUpdated_ = false;
     isEffectUpdated_ = false;
 
-    acknowledgments_.clear();
     lastMessageType_ = MSG_TYPE_NONE;
     lastMessageNum_ = 0x00;
     lastRequestedPreset = 0x00;
 
-    ampBatteryLevel_ = BATTERY_LEVEL_0;
+    ampBatteryLevel_ = 0;
     isAmpBatteryPowered_ = false;
     ampBatteryChargingStatus_ = BATTERY_CHARGING_STATUS_DISCHARGING;
 

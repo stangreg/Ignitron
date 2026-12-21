@@ -41,7 +41,6 @@ enum MessageType {
 class SparkStatus {
 public:
     SparkStatus();
-    static SparkStatus &getInstance();
     ~SparkStatus();
 
     SparkStatus(const SparkStatus &) = delete; // Disable copy constructor
@@ -90,14 +89,14 @@ public:
     const string ampSerialNumber() const { return ampSerialNumber_; }
     string &ampSerialNumber() { return ampSerialNumber_; }
 
-    const BatteryLevel ampBatteryLevel() const { return ampBatteryLevel_; }
-    BatteryLevel &ampBatteryLevel() { return ampBatteryLevel_; }
+    const int ampBatteryLevel() const { return ampBatteryLevel_; }
+    int &ampBatteryLevel() { return ampBatteryLevel_; }
 
     const bool isAmpBatteryPowered() const { return isAmpBatteryPowered_; }
     bool &isAmpBatteryPowered() { return isAmpBatteryPowered_; }
 
     const int ampBatteryChargingStatus() const { return ampBatteryChargingStatus_; }
-    BatteryChargingStatus &ampBatteryChargingStatus() { return ampBatteryChargingStatus_; }
+    int &ampBatteryChargingStatus() { return ampBatteryChargingStatus_; }
 
     const float inputVolume() const { return inputVolume_; }
     float &inputVolume() { return inputVolume_; }
@@ -124,14 +123,10 @@ public:
 
     const int noteOffsetCents() const { return (noteOffset_ * 100) - 50; }
 
-    const vector<AckData> acknowledgments() const { return acknowledgments_; }
-    vector<AckData> &acknowledgments() { return acknowledgments_; }
-
     void resetPresetNumberUpdateFlag();
     void resetPresetUpdateFlag();
     void resetLooperSettingUpdateFlag();
     void resetLastMessageType();
-    void resetAcknowledgments();
     void resetVolumeUpdateFlag();
 
     void resetStatus();
@@ -160,14 +155,13 @@ private:
     boolean isPresetNumberUpdated_ = false;
     boolean isEffectUpdated_ = false;
 
-    vector<AckData> acknowledgments_;
     MessageType lastMessageType_ = MSG_TYPE_NONE;
     byte lastMessageNum_ = 0x00;
     byte lastRequestedPreset = 0x00;
 
-    BatteryLevel ampBatteryLevel_ = BATTERY_LEVEL_0;
+    int ampBatteryLevel_ = 0;
     bool isAmpBatteryPowered_ = false;
-    BatteryChargingStatus ampBatteryChargingStatus_ = BATTERY_CHARGING_STATUS_DISCHARGING;
+    int ampBatteryChargingStatus_ = BATTERY_CHARGING_STATUS_DISCHARGING;
 
     vector<byte> hwChecksums_ = {};
     string ampSerialNumber_ = "";

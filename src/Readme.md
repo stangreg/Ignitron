@@ -40,10 +40,11 @@ A (rudimentary and incomplete) doxygen documentation has been created [here](htt
 | Class/File | Function |
 |---|---|
 | Ignitron.ino | Basic .ino file which only provides the setup() and loop() functions. It invokes the other control classes (see below) and controls the execution loop |
-| SparkBTControl | Controls the communication via Bluetooth LE and Serial protocol. Holds the connections to the Spark Amp and the App. |
+| SparkBTControl | Coordinates the BLE amp client, BLE app server, and Classic app transport selected at startup. |
+| SparkClassicTransport | Implements the Classic Bluetooth app connection. |
 | SparkBLEKeyboard | BLE Keyboard class, inherited from BleKeyboard. Adds start method to enable/disable easily |
 | SparkButtonHandler | Registers HW button presses and delegates execution to the control classes. |
-| **SparkDataControl** | **This is the core control class. It controls data flow and status across all other control classes.** |
+| **SparkDataControl** | **Owns the application status, preset control and looper control, and coordinates data flow.** |
 | SparkDisplayControl | This controls which information is shown when on the display |
 | SparkHelper | Few helper functions for byte manipulation |
 | SparkLEDControl | Controls the LEDs depending on current status |
@@ -51,8 +52,9 @@ A (rudimentary and incomplete) doxygen documentation has been created [here](htt
 | SparkPresetBuilder | This transforms JSON file input to presets and vice versa, also builds the preset banks. |
 | SparkPresetJson | Converts parsed preset JSON into the shared preset model. |
 | SparkPresetControl | Manages current status of active and pending presets and switching between presets. |
-| SparkStatus | Holds the current messages received from the app (preset, number, looper status etc.). |
-| SparkStreamReader | Decoding of received data from Spark Amp or Spark App for further processing |
+| SparkStatus | Holds the current messages received from the app (preset, number, looper status etc.); owned by SparkDataControl. |
+| SparkStreamReader | Decodes received Spark Amp or Spark App data into protocol events. |
+| SparkProtocolEvent | Applies validated protocol events to application state. |
 | SparkTypes | Container class to hold Preset and CommandData structs |
 | Config_Definitions | Configuration items to map LEDs and buttons to GPIOs, enable DEBUG mode, enable additional features, and other technical definitions |
 
@@ -73,7 +75,8 @@ In VS Code, select **PlatformIO: native > Custom > Run native tests** from
 Project Tasks. The tests exercise
 production protocol framing, command ordering, preset storage with an in-memory
 fake, preset JSON conversion, scheduling and startup-mode parsing with a small
-host Arduino compatibility shim. They do not test Bluetooth,
+host Arduino compatibility shim. They also cover preset navigation and BLE
+notification-subscription outcomes using fakes. They do not test Bluetooth,
 FreeRTOS, LittleFS, the display, or physical hardware. Build the firmware separately with
 `pio run -e node32s`.
 
@@ -84,12 +87,19 @@ Incoming data and outgoing commands are bounded; overflow or a 10-second
 multi-block acknowledgment timeout disconnects the Spark peer to resynchronize.
 These limits and timeout require validation with real devices.
 
+In APP mode, BLE connection and notification setup run in a temporary FreeRTOS
+task so button and display updates can continue while connecting. Incoming
+notifications are queued until setup completes; subscription failure causes a
+disconnect and retry. The BLE keyboard remains independent of the selected
+Spark transport.
+
 Before deploying, verify APP connection/reconnection, presets, effects, tuner,
 looper and BLE keyboard; AMP communication over BLE and Classic Bluetooth;
 mode switching and restart; and preset storage using existing filesystem data.
 Measure free heap, largest free block, responsiveness and looper timing on the
-target. Native tests cannot establish radio interoperability or power-loss
-behavior on LittleFS.
+target, including the connection task's 8192-byte stack. Check responsiveness
+and incoming queue behavior during slow or failed connections. Native tests
+cannot establish radio interoperability or power-loss behavior on LittleFS.
 
 **Note:** Ignitron will work as a bluetooth keyboard in Looper mode. This could lead to your mobile OS keyboard to disappear, which can ben annoying. In order to prevent this, in the file "BleKeyboard.cpp" (part of ESP-BLE-Keyboard library) change line\
 `USAGE(1),           0x06,`\

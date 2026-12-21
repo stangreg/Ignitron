@@ -53,8 +53,8 @@ void SparkLEDControl::init() {
 void SparkLEDControl::updateLEDs() {
 
     operationMode = sparkDC->operationMode();
-    activePreset = SparkPresetControl::getInstance().activePreset();
-    activePresetNum = SparkPresetControl::getInstance().activePresetNum();
+    activePreset = sparkDC->presetControl().activePreset();
+    activePresetNum = sparkDC->presetControl().activePresetNum();
 
     switch (operationMode) {
 
@@ -119,8 +119,8 @@ void SparkLEDControl::updateLedAppFXMode() {
 void SparkLEDControl::updateLedAmp() {
     unsigned long currentMillis = millis();
 
-    int presetNumToEdit = SparkPresetControl::getInstance().presetNumToEdit();
-    const PresetEditMode presetEditMode = SparkPresetControl::getInstance().presetEditMode();
+    int presetNumToEdit = sparkDC->presetControl().presetNumToEdit();
+    const PresetEditMode presetEditMode = sparkDC->presetControl().presetEditMode();
 
     if (presetEditMode != PRESET_EDIT_NONE) {
 
@@ -206,7 +206,7 @@ void SparkLEDControl::updateLedLooperMode() {
 void SparkLEDControl::updateLedTuner() {
     allLedOff();
 
-    SparkStatus &status = SparkStatus::getInstance();
+    const SparkStatus &status = sparkDC->status();
 
     int noteOffsetCents = status.noteOffsetCents();
     int centsTolerance = 5;

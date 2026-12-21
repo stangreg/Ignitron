@@ -31,7 +31,7 @@ public:
     void tick(uint32_t now);
     void stop();
     void start();
-    static void reset();
+    void reset();
     void triggerReset() { resetTrigger_ = true; }
 
     void changeSettingBpm(int bpm) { looperSetting_.setBpm(bpm); }
@@ -62,31 +62,31 @@ public:
     string getLooperStatus();
 
 private:
-    static LooperSetting looperSetting_;
+    LooperSetting looperSetting_;
 
-    static bool looperStarted;
+    bool looperStarted = false;
 
-    static int currentBeat_;
-    static int currentBar_;
+    int currentBeat_ = 1;
+    int currentBar_ = 1;
 
-    static int beatsPerBar_;
-    static bool increaseBar_;
+    int beatsPerBar_ = 4;
+    bool increaseBar_ = false;
 
-    static float beatInterval_;
-    static uint32_t lastBeatTimestamp;
-    static bool beatOnOff_;
+    float beatInterval_ = 500;
+    uint32_t lastBeatTimestamp = 0;
+    bool beatOnOff_ = true;
 
-    static bool resetTrigger_;
+    bool resetTrigger_ = true;
 
-    static bool isRecRunning_;
-    static bool isRecAvailable_;
-    static bool isPlaying_;
-    static bool canRedo_;
-    static bool canUndo_;
-    static int loopCount_;
+    bool isRecRunning_ = false;
+    bool isRecAvailable_ = false;
+    bool isPlaying_ = false;
+    bool canRedo_ = false;
+    bool canUndo_ = false;
+    int loopCount_ = 0;
 
-    static void increaseBeat();
-    static void resetAt(uint32_t now);
+    void increaseBeat();
+    void resetAt(uint32_t now);
 };
 
 #endif /* SPARKLOOPERTIMER_H_ */

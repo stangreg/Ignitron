@@ -42,8 +42,8 @@ public:
     OperationMode init(OperationMode opMode);
     void resetStatus();
     bool checkBLEConnection();
-    static bool isAmpConnected();
-    static bool isAppConnected(); // true if ESP in AMP mode and client is connected
+    bool isAmpConnected();
+    bool isAppConnected(); // true if ESP in AMP mode and client is connected
     void startBLEServer();
     // static void onScanEnded(NimBLEScanResults results);
 
@@ -54,20 +54,20 @@ public:
     static void queueMessage(ByteVector &blk);
     static void queueDisconnect();
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)
-    static void processSparkData(ByteVector &blk);
+    void processSparkData(ByteVector &blk);
 
     // Check if a preset has been updated (via ack or from Spark)
     void checkForUpdates();
     void updateLooper();
 
-    static bool getAmpName();
-    static bool getCurrentPresetNum();
-    static bool getSerialNumber();
-    static bool getFirmwareVersion();
-    static bool getHWChecksums();
+    bool getAmpName();
+    bool getCurrentPresetNum();
+    bool getSerialNumber();
+    bool getFirmwareVersion();
+    bool getHWChecksums();
     bool getCurrentPreset(int num);
-    static bool getCurrentPresetFromSpark();
-    static void readHWPreset(int num);
+    bool getCurrentPresetFromSpark();
+    void readHWPreset(int num);
 
     // Switch to a selected preset of the current bank
     bool switchPreset(int pre, bool isInitial);
@@ -75,8 +75,8 @@ public:
     bool changePreset(Preset preset);
 
     // Switch effect on/off
-    static bool switchEffectOnOff(const string &fxName, bool enable);
-    static bool toggleEffect(int fxIdentifier);
+    bool switchEffectOnOff(const string &fxName, bool enable);
+    bool toggleEffect(int fxIdentifier);
 
     bool toggleSubMode();
     bool toggleLooperAppMode();
@@ -102,6 +102,8 @@ public:
     OperationMode &operationMode() { return operationMode_; }
 
     SparkLooperControl &looperControl() { return looperControl_; }
+    SparkPresetControl &presetControl() { return presetControl_; }
+    const SparkPresetControl &presetControl() const { return presetControl_; }
 
     bool &isInitBoot() { return isInitBoot_; }
 
@@ -116,13 +118,19 @@ public:
     SubMode &subMode() { return subMode_; }
 
     bool &keyboardChanged() { return keyboardChanged_; }
+    const SparkStatus &status() const { return statusObject; }
+    bool takeVolumeChanged() {
+        const bool changed = statusObject.isVolumeChanged();
+        if (changed) statusObject.resetVolumeUpdateFlag();
+        return changed;
+    }
 
     int getMaxChunkSize(int direction);
     int getMaxBlockSize(int direction);
 
     // Functions for Spark AMP (Server mode)
     // void receiveSparkWrite(const ByteVector& blk);
-    static void switchSubMode(SubMode subMode);
+    void switchSubMode(SubMode subMode);
     void toggleBTMode();
 
     bool sparkLooperCommand(LooperCommand command);
@@ -149,9 +157,9 @@ public:
 
     void tapTempoButton();
 
-    static bool switchTuner(bool on);
+    bool switchTuner(bool on);
 
-    static bool processAction();
+    bool processAction();
     const SparkStreamReader &getSSR() const { return sparkSsr; }
     // Functions for Looper/Keyboard mode
     void sendButtonPressAsKeyboard(keyboardKeyDefinition key);
@@ -165,92 +173,91 @@ public:
 #endif
 
 private:
-    static OperationMode operationMode_;
+    OperationMode operationMode_ = SPARK_MODE_APP;
 
-    static SparkBTControl *bleControl;
-    static SparkStreamReader sparkSsr;
-    static SparkStatus &statusObject;
-    static SparkMessage sparkMsg;
-    static SparkKeyboardControl *keyboardControl;
-    static SparkLooperControl looperControl_;
+    SparkBTControl *bleControl = nullptr;
+    SparkStatus statusObject;
+    SparkStreamReader sparkSsr;
+    SparkPresetControl presetControl_{statusObject};
+    SparkMessage sparkMsg;
+    SparkKeyboardControl *keyboardControl = nullptr;
+    SparkLooperControl looperControl_;
 
-    static SparkBLEKeyboard bleKeyboard;
+    SparkBLEKeyboard bleKeyboard;
 
     // TODO: Put settings into proper config file
     string btModeFileName = "/config/BTMode.config";
     string sparkModeFileName = "/config/SparkMode.config";
 
     // Button data
-    static SubMode subMode_;
+    SubMode subMode_ = SUB_MODE_PRESET;
     uint8_t lastKeyboardButtonPressed_ = 0;
     string lastKeyboardButtonPressedString_ = "";
     bool keyboardChanged_ = false;
 
     unsigned long lastTapButtonPressed_ = 0;
     const int tapButtonThreshold_ = 2000;
-    static int tapEntrySize;
-    static CircularBuffer tapEntries;
-    static bool recordStartFlag;
+    int tapEntrySize = 5;
+    CircularBuffer tapEntries{tapEntrySize};
+    bool recordStartFlag = false;
 
-    static bool ampNameReceived_;
+    bool ampNameReceived_ = false;
     const unsigned int updateAmpBatteryInterval = 60000; // Update battery status every minute
     unsigned int lastAmpBatteryUpdate = 0;               // When battery level was last updated
 
     // static LooperSetting *looperSetting_;
 
     // Messages to send to Spark
-    static vector<CmdData> currentMsg;
-    static vector<CmdData> ackMsg;
-    static bool customPresetNumberChangePending;
+    vector<CmdData> currentMsg;
+    vector<CmdData> ackMsg;
+    bool customPresetNumberChangePending = false;
 
     // Spark AMP mode
 
-    static BTMode currentBTMode_;
-    static OperationMode sparkModeAmp;
-    static OperationMode sparkModeApp;
+    BTMode currentBTMode_ = BT_MODE_BLE;
     ByteVector currentBTMsg;
-    static AmpType sparkAmpType;
-    static string sparkAmpName;
-    static bool withDelay;
-    static ByteVector checksums;
+    AmpType sparkAmpType = AMP_TYPE_40;
+    string sparkAmpName = AMP_NAME_SPARK_40;
+    bool withDelay = false;
+    ByteVector checksums;
 
 #ifdef ENABLE_BATTERY_STATUS_INDICATOR
     // Battery level
-    static BatteryLevel batteryLevel_;
+    BatteryLevel batteryLevel_ = BATTERY_LEVEL_0;
 #endif
 
     // keep track which HW presets have been read so far
-    static bool isInitBoot_;
-    static byte specialMsgNum;
+    bool isInitBoot_ = true;
+    byte specialMsgNum = 0xEE;
 
-    static byte nextMessageNum;
+    byte nextMessageNum = 0x01;
     static SparkInputQueue msgQueue;
     static SemaphoreHandle_t msgQueueMutex;
     bool recoveringInputOverflow_ = false;
-    static SparkCommandQueue commandQueue;
-    static deque<AckData> pendingLooperAcks;
+    SparkCommandQueue commandQueue;
+    deque<AckData> pendingLooperAcks;
 
-    static bool sendMessageToBT(ByteVector &msg);
+    bool sendMessageToBT(ByteVector &msg);
     bool serviceIncoming();
-    static bool triggerCommand(vector<CmdData> &msg);
-    static bool sendNextRequest();
+    bool triggerCommand(vector<CmdData> &msg);
+    bool sendNextRequest();
 
     // Retrieves the current preset from Spark (required for HW presets)
-    static void setAmpParameters();
-    static void readPresetChecksums();
+    void setAmpParameters();
+    void readPresetChecksums();
 
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)
-    static void handleSendingAck(const tuple<bool, byte, byte> &ack);
-    static void handleAmpModeRequest();
-    static void handleAppModeResponse();
-    static void handleIncomingAck();
+    void handleSendingAck(const tuple<bool, byte, byte> &ack);
+    void handleAmpModeRequest();
+    void handleAppModeResponse();
+    void handleIncomingAck();
 
     // Read in all HW presets
     void readOpModeFromFile();
     void readBTModeFromFile();
 
-    static bool updateLooperSettings();
-    static void updateLooperCommand(byte lastCommand);
+    bool updateLooperSettings();
+    void updateLooperCommand(byte lastCommand);
 };
 
 #endif /* SPARKDATACONTROL_H_ */

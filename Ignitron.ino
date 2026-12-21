@@ -23,7 +23,6 @@ SparkDataControl spark_dc;
 SparkButtonHandler spark_bh;
 SparkLEDControl spark_led;
 SparkDisplayControl sparkDisplay;
-SparkPresetControl &presetControl = SparkPresetControl::getInstance();
 
 unsigned long lastInitialPresetTimestamp = 0;
 unsigned long currentTimestamp = 0;
@@ -97,6 +96,7 @@ void loop() {
             sparkDisplay.update(spark_dc.isInitBoot());
             spark_led.updateLEDs();
             spark_bh.readButtons();
+            delay(1);
         }
 
         // After connection is established, continue.

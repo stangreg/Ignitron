@@ -18,7 +18,6 @@
 
 #include "SparkHelper.h"
 #include "SparkPresetStorage.h"
-#include "SparkStatus.h"
 #include "SparkTypes.h"
 
 const int PRESETS_PER_BANK = 4;
@@ -44,6 +43,7 @@ class SparkPresetBuilder {
 
 private:
     SparkPresetStorage &storage_;
+    const string &ampSerialNumber_;
     vector<vector<string>> presetBanksNames;
     std::map<string, pair<int, int>> presetUUIDs;
     vector<Preset> hwPresets;
@@ -66,7 +66,7 @@ private:
     void buildPresetUUIDs();
 
 public:
-    explicit SparkPresetBuilder(SparkPresetStorage &storage);
+    SparkPresetBuilder(SparkPresetStorage &storage, string &ampSerialNumber);
     // string getJsonFromPreset(preset pset);
     void init();
     void initHWPresets();

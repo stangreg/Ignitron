@@ -11,8 +11,8 @@
 #include <cstdint>
 #include <cstring>
 
-SparkStreamReader::SparkStreamReader(SparkStatus &status)
-    : statusObject(status), message{}, unstructuredData{}, msgData{}, msgPos(0) {
+SparkStreamReader::SparkStreamReader()
+    : message{}, unstructuredData{}, msgData{}, msgPos(0) {
 }
 
 string SparkStreamReader::getJson() {
@@ -125,7 +125,7 @@ void SparkStreamReader::readEffectParameter() {
     sb.endStr();
 
     // Set values
-    statusObject.lastMessageType() = MSG_TYPE_FX_PARAM;
+    event_.type_ = MSG_TYPE_FX_PARAM;
 }
 
 void SparkStreamReader::readEffect() {
@@ -143,7 +143,7 @@ void SparkStreamReader::readEffect() {
     sb.endStr();
 
     // Set values
-    statusObject.lastMessageType() = MSG_TYPE_FX_CHANGE;
+    event_.type_ = MSG_TYPE_FX_CHANGE;
 }
 
 void SparkStreamReader::readHardwarePreset() {
@@ -158,11 +158,13 @@ void SparkStreamReader::readHardwarePreset() {
     sb.endStr();
 
     // Set values
-    if (presetNum != statusObject.currentPresetNumber()) {
-        statusObject.isPresetNumberUpdated() = true;
+    if ((event_.fields_ & SparkProtocolEvent::HARDWARE_PRESET) &&
+        presetNum != event_.hardwarePreset_) {
+        event_.fields_ |= SparkProtocolEvent::HARDWARE_PRESET_CHANGED;
     }
-    statusObject.currentPresetNumber() = presetNum;
-    statusObject.lastMessageType() = MSG_TYPE_HWPRESET;
+    event_.hardwarePreset_ = presetNum;
+    event_.fields_ |= SparkProtocolEvent::HARDWARE_PRESET;
+    event_.type_ = MSG_TYPE_HWPRESET;
 }
 
 void SparkStreamReader::readHWChecksums(byte subCmd) {
@@ -191,8 +193,9 @@ void SparkStreamReader::readHWChecksums(byte subCmd) {
     sb.endStr();
 
     if (parseError_) return;
-    statusObject.hwChecksums() = checksums;
-    statusObject.lastMessageType() = MSG_TYPE_HWCHECKSUM;
+    event_.checksums_ = std::move(checksums);
+    event_.fields_ |= SparkProtocolEvent::CHECKSUMS;
+    event_.type_ = MSG_TYPE_HWCHECKSUM;
 }
 
 void SparkStreamReader::readStoreHardwarePreset() {
@@ -207,7 +210,7 @@ void SparkStreamReader::readStoreHardwarePreset() {
     sb.endStr();
 
     // Set values
-    statusObject.lastMessageType() = MSG_TYPE_HWPRESET;
+    event_.type_ = MSG_TYPE_HWPRESET;
 }
 
 void SparkStreamReader::readEffectOnOff() {
@@ -216,8 +219,8 @@ void SparkStreamReader::readEffectOnOff() {
     boolean isOn = readOnOff();
     if (parseError_) return;
 
-    statusObject.currentEffect().name = effect;
-    statusObject.currentEffect().isOn = isOn;
+    event_.effect_.name = effect;
+    event_.effect_.isOn = isOn;
     // Build string representations
     sb.startStr();
     sb.addStr("Effect", effect);
@@ -226,8 +229,8 @@ void SparkStreamReader::readEffectOnOff() {
     sb.endStr();
 
     // Set values
-    statusObject.lastMessageType() = MSG_TYPE_FX_ONOFF;
-    statusObject.isEffectUpdated() = true;
+    event_.type_ = MSG_TYPE_FX_ONOFF;
+    event_.fields_ |= SparkProtocolEvent::EFFECT;
 }
 
 void SparkStreamReader::readPreset() {
@@ -364,9 +367,9 @@ void SparkStreamReader::readPreset() {
     currentPreset.json = sb.getJson();
     currentPreset.isEmpty = false;
 
-    statusObject.currentPreset() = std::move(currentPreset);
-    statusObject.isPresetUpdated() = true;
-    statusObject.lastMessageType() = MSG_TYPE_PRESET;
+    event_.preset_ = std::move(currentPreset);
+    event_.fields_ |= SparkProtocolEvent::PRESET;
+    event_.type_ = MSG_TYPE_PRESET;
 }
 
 void SparkStreamReader::readLooperSettings() {
@@ -407,7 +410,7 @@ void SparkStreamReader::readLooperSettings() {
     sb.addInt("Max duration", maxDuration);
     sb.endStr();
 
-    LooperSetting &looperSetting = statusObject.currentLooperSetting();
+    LooperSetting &looperSetting = event_.looperSetting_;
     looperSetting.bpm = bpm;
     looperSetting.countStr = countStr;
     looperSetting.count = countByte;
@@ -421,19 +424,20 @@ void SparkStreamReader::readLooperSettings() {
     looperSetting.text = sb.getText();
     looperSetting.raw = sb.getRaw();
 
-    statusObject.isLooperSettingUpdated() = true;
-    statusObject.lastMessageType() = MSG_TYPE_LOOPER_SETTING;
+    event_.fields_ |= SparkProtocolEvent::LOOPER_SETTINGS;
+    event_.type_ = MSG_TYPE_LOOPER_SETTING;
 }
 
 void SparkStreamReader::readLooperCommand() {
 
     const byte command = readByte();
     if (parseError_) return;
-    statusObject.lastLooperCommand() = command;
+    event_.looperCommand_ = command;
+    event_.fields_ |= SparkProtocolEvent::LOOPER_COMMAND;
     DEBUG_PRINT("Received looper command: ");
     DEBUG_PRINTVECTOR(msgData);
     DEBUG_PRINTLN();
-    statusObject.lastMessageType() = MSG_TYPE_LOOPER_COMMAND;
+    event_.type_ = MSG_TYPE_LOOPER_COMMAND;
 }
 
 void SparkStreamReader::readLooperStatus() {
@@ -445,7 +449,8 @@ void SparkStreamReader::readLooperStatus() {
     bool unknownOnOff1 = readByte();
     bool unknownOnOff2 = readByte();
     if (parseError_) return;
-    statusObject.numberOfLoops() = numberOfLoops;
+    event_.loopCount_ = numberOfLoops;
+    event_.fields_ |= SparkProtocolEvent::LOOP_COUNT;
 
     sb.startStr();
     sb.addInt("BPM", bpm);
@@ -461,7 +466,7 @@ void SparkStreamReader::readLooperStatus() {
     sb.addStr("Unknown OnOff2", SparkHelper::intToHex(unknownOnOff2));
     sb.endStr();
 
-    statusObject.lastMessageType() = MSG_TYPE_LOOPER_STATUS;
+    event_.type_ = MSG_TYPE_LOOPER_STATUS;
 }
 
 void SparkStreamReader::readTapTempo() {
@@ -471,32 +476,34 @@ void SparkStreamReader::readTapTempo() {
     sb.startStr();
     sb.addFloat("BPM", bpm, "python");
     sb.endStr();
-    statusObject.lastMessageType() = MSG_TYPE_TAP_TEMPO;
+    event_.type_ = MSG_TYPE_TAP_TEMPO;
 }
 
 void SparkStreamReader::readMeasure() {
     float measure = readFloat();
     if (parseError_) return;
-    statusObject.measure() = measure;
+    event_.measure_ = measure;
+    event_.fields_ |= SparkProtocolEvent::MEASURE;
 
     sb.startStr();
     sb.addFloat("Measure", measure, "python");
     sb.endStr();
-    statusObject.lastMessageType() = MSG_TYPE_MEASURE;
+    event_.type_ = MSG_TYPE_MEASURE;
 }
 
 void SparkStreamReader::readTuner() {
     byte note = readByte();
     float offset = readFloat();
     if (parseError_) return;
-    statusObject.note() = note;
-    statusObject.noteOffset() = offset;
+    event_.note_ = note;
+    event_.noteOffset_ = offset;
+    event_.fields_ |= SparkProtocolEvent::TUNER;
 
     sb.startStr();
     sb.addInt("Note", note);
     sb.addFloat("Offset", offset, "python");
     sb.endStr();
-    statusObject.lastMessageType() = MSG_TYPE_TUNER_OUTPUT;
+    event_.type_ = MSG_TYPE_TUNER_OUTPUT;
 }
 
 void SparkStreamReader::readTunerOnOff() {
@@ -511,9 +518,9 @@ void SparkStreamReader::readTunerOnOff() {
 
     // Set values
     if (isOn) {
-        statusObject.lastMessageType() = MSG_TYPE_TUNER_ON;
+        event_.type_ = MSG_TYPE_TUNER_ON;
     } else {
-        statusObject.lastMessageType() = MSG_TYPE_TUNER_OFF;
+        event_.type_ = MSG_TYPE_TUNER_OFF;
     }
 }
 
@@ -521,23 +528,23 @@ void SparkStreamReader::readPresetRequest() {
     int type = readByte();
     if (parseError_) return;
     if (type == 1) {
-        statusObject.lastMessageType() = MSG_REQ_CURR_PRESET;
+        event_.type_ = MSG_REQ_CURR_PRESET;
     } else {
         int presetNum = readByte();
         if (parseError_) return;
         DEBUG_PRINTF("Request for preset %d\n", presetNum + 1);
         switch (presetNum) {
         case 0:
-            statusObject.lastMessageType() = MSG_REQ_PRESET1;
+            event_.type_ = MSG_REQ_PRESET1;
             break;
         case 1:
-            statusObject.lastMessageType() = MSG_REQ_PRESET2;
+            event_.type_ = MSG_REQ_PRESET2;
             break;
         case 2:
-            statusObject.lastMessageType() = MSG_REQ_PRESET3;
+            event_.type_ = MSG_REQ_PRESET3;
             break;
         case 3:
-            statusObject.lastMessageType() = MSG_REQ_PRESET4;
+            event_.type_ = MSG_REQ_PRESET4;
             break;
         default:
             DEBUG_PRINTF("Unknown preset number request: %d\n", presetNum);
@@ -566,10 +573,11 @@ void SparkStreamReader::readAmpStatus() {
     readInt();
 
     if (parseError_) return;
-    statusObject.isAmpBatteryPowered() = isBatteryPowered;
-    statusObject.ampBatteryLevel() = (BatteryLevel)batteryLevel;
-    statusObject.ampBatteryChargingStatus() = (BatteryChargingStatus)chargingStatus;
-    statusObject.lastMessageType() = MSG_TYPE_AMPSTATUS;
+    event_.batteryPowered_ = isBatteryPowered;
+    event_.batteryLevel_ = batteryLevel;
+    event_.chargingStatus_ = chargingStatus;
+    event_.fields_ |= SparkProtocolEvent::AMP_STATUS;
+    event_.type_ = MSG_TYPE_AMPSTATUS;
 }
 
 void SparkStreamReader::readSerialNumber() {
@@ -584,8 +592,9 @@ void SparkStreamReader::readSerialNumber() {
     sb.endStr();
 
     // Set values
-    statusObject.lastMessageType() = MSG_TYPE_AMP_SERIAL;
-    statusObject.ampSerialNumber() = serialNumber;
+    event_.type_ = MSG_TYPE_AMP_SERIAL;
+    event_.ampSerial_ = std::move(serialNumber);
+    event_.fields_ |= SparkProtocolEvent::AMP_SERIAL;
 }
 
 void SparkStreamReader::readInputVolume() {
@@ -598,9 +607,9 @@ void SparkStreamReader::readInputVolume() {
     sb.endStr();
 
     // Set values
-    statusObject.lastMessageType() = MSG_TYPE_INPUT_VOLUME;
-    statusObject.inputVolume() = volume;
-    statusObject.isVolumeChanged() = true;
+    event_.type_ = MSG_TYPE_INPUT_VOLUME;
+    event_.inputVolume_ = volume;
+    event_.fields_ |= SparkProtocolEvent::INPUT_VOLUME;
 }
 
 boolean SparkStreamReader::structureData(bool processHeader) {
@@ -675,7 +684,8 @@ boolean SparkStreamReader::structureData(bool processHeader) {
         if (chunk.size() < 7 || chunk[0] != 0xF0 || chunk[1] != 0x01) {
             return false;
         }
-        statusObject.lastMessageNum() = chunk[2];
+        event_.number_ = chunk[2];
+        event_.fields_ |= SparkProtocolEvent::MESSAGE_NUMBER;
         byte thisCmd = chunk[4];
         byte thisSubCmd = chunk[5];
         ByteVector data7bit = {};
@@ -759,19 +769,19 @@ int SparkStreamReader::runInterpreter(byte _cmd, byte _subCmd) {
         switch (_subCmd) {
         case 0x23:
             DEBUG_PRINTLN("Found request for serial number");
-            statusObject.lastMessageType() = MSG_REQ_SERIAL;
+            event_.type_ = MSG_REQ_SERIAL;
             break;
         case 0x2F:
             DEBUG_PRINTLN("Found request for firmware version");
-            statusObject.lastMessageType() = MSG_REQ_FW_VER;
+            event_.type_ = MSG_REQ_FW_VER;
             break;
         case 0x2A:
             DEBUG_PRINTLN("Found request for hw checksum");
-            statusObject.lastMessageType() = MSG_REQ_PRESET_CHK;
+            event_.type_ = MSG_REQ_PRESET_CHK;
             break;
         case 0x10:
             DEBUG_PRINTLN("Found request for hw preset number");
-            statusObject.lastMessageType() = MSG_REQ_CURR_PRESET_NUM;
+            event_.type_ = MSG_REQ_CURR_PRESET_NUM;
             break;
         case 0x01:
             DEBUG_PRINTLN("Found request for current preset");
@@ -779,15 +789,15 @@ int SparkStreamReader::runInterpreter(byte _cmd, byte _subCmd) {
             break;
         case 0x71:
             DEBUG_PRINTLN("Found request for 02 71");
-            statusObject.lastMessageType() = MSG_REQ_AMP_STATUS;
+            event_.type_ = MSG_REQ_AMP_STATUS;
             break;
         case 0x72:
             DEBUG_PRINTLN("Found request for 02 72");
-            statusObject.lastMessageType() = MSG_REQ_72;
+            event_.type_ = MSG_REQ_72;
             break;
         default:
             DEBUG_PRINTF("Found invalid request: %02x \n", _subCmd);
-            statusObject.lastMessageType() = MSG_REQ_INVALID;
+            event_.type_ = MSG_REQ_INVALID;
             break;
         }
     }
@@ -881,14 +891,14 @@ int SparkStreamReader::runInterpreter(byte _cmd, byte _subCmd) {
     // Acknowledgement
     else if (_cmd == 0x04 || _cmd == 0x05) {
         DEBUG_PRINT("ACK number ");
-        byte lastMessageNum = statusObject.lastMessageNum();
+        byte lastMessageNum = event_.number_;
         DEBUG_PRINTLN(lastMessageNum);
         byte detail = 0x00; // detail is only used for Acks received from Amp
         AckData ack;
         ack.msgNum = lastMessageNum;
         ack.cmd = _cmd;
         ack.subcmd = _subCmd;
-        statusObject.acknowledgments().push_back(ack);
+        event_.acknowledgments_.push_back(ack);
         DEBUG_PRINTF("Acknowledgment for command %02x %02x\n", _cmd, _subCmd);
     } else {
         // unprocessed command (likely the initial ones sent from the app
@@ -925,10 +935,9 @@ tuple<bool, byte, byte> SparkStreamReader::needsAck(const ByteVector &blk) {
 
 AckData SparkStreamReader::getLastAckAndEmpty() {
     AckData lastAck;
-    vector<AckData> acknowledgments = statusObject.acknowledgments();
-    if (acknowledgments.size() > 0) {
-        lastAck = acknowledgments.back();
-        statusObject.resetAcknowledgments();
+    if (!event_.acknowledgments_.empty()) {
+        lastAck = event_.acknowledgments_.back();
+        event_.acknowledgments_.clear();
     }
     return lastAck;
 }
@@ -1084,16 +1093,7 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
     // Process data if the block just analyzed was the last
     if (msgLastBlock) {
         msgLastBlock = false;
-        {
-            SparkStatus scratch;
-            SparkStreamReader validator(scratch);
-            validator.setMessage(response);
-            validator.readMessage(false);
-            if (validator.parseError_) {
-                clearMessageBuffer();
-                return MSG_PROCESS_RES_INVALID;
-            }
-        }
+        event_.clear();
         setMessage(response);
         DEBUG_PRINT("Message received: ");
         for (auto chunk : response) {
@@ -1103,6 +1103,7 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
 
         readMessage(false);
         if (parseError_) {
+            event_.clear();
             clearMessageBuffer();
             return MSG_PROCESS_RES_INVALID;
         }
@@ -1199,6 +1200,7 @@ unsigned int SparkStreamReader::readInt16() {
 void SparkStreamReader::clearMessageBuffer() {
     DEBUG_PRINTLN("Clearing response buffer.");
     response.clear();
+    event_.clear();
     lastReadByte = 0;
     msgLastBlock = false;
     parseError_ = false;
@@ -1239,6 +1241,7 @@ void SparkStreamReader::readAmpName() {
     sb.endStr();
 
     // Set values
-    statusObject.lastMessageType() = MSG_TYPE_AMP_NAME;
-    statusObject.ampName() = ampName;
+    event_.type_ = MSG_TYPE_AMP_NAME;
+    event_.ampName_ = std::move(ampName);
+    event_.fields_ |= SparkProtocolEvent::AMP_NAME;
 }
