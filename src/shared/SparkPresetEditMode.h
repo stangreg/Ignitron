@@ -1,0 +1,10 @@
+#ifndef SPARK_PRESET_EDIT_MODE_H
+#define SPARK_PRESET_EDIT_MODE_H
+
+enum PresetEditMode {
+    PRESET_EDIT_NONE,
+    PRESET_EDIT_STORE,
+    PRESET_EDIT_DELETE
+};
+
+#endif

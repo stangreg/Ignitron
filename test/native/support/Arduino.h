@@ -13,6 +13,8 @@ using boolean = bool;
 using std::max;
 using std::min;
 #define F(value) value
+#define PROGMEM
+#define pgm_read_byte(address) (*(address))
 
 struct NativeSerial {
     void print(const char *text) { std::fputs(text, stderr); }
@@ -26,5 +28,17 @@ static NativeSerial Serial;
 
 extern uint32_t nativeMillis;
 inline uint32_t millis() { return nativeMillis; }
+inline void delay(uint32_t duration) { nativeMillis += duration; }
+
+struct NativeWire {};
+static NativeWire Wire;
+
+constexpr int LOW = 0;
+constexpr int HIGH = 1;
+constexpr int OUTPUT = 1;
+extern int nativePinValues[64];
+inline void pinMode(int, int) {}
+inline void digitalWrite(int pin, int value) { nativePinValues[pin] = value; }
+inline int digitalRead(int pin) { return nativePinValues[pin]; }
 
 #endif

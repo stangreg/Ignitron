@@ -1,17 +1,26 @@
-#include "src/SparkMessage.h"
-#include "src/SparkLooperControl.h"
-#include "src/SparkInputQueue.h"
-#include "src/SparkCommandQueue.h"
-#include "src/SparkBankNavigation.h"
-#include "src/SparkConnectionAttempt.h"
-#include "src/SparkModeConfig.h"
-#include "src/SparkNotificationSubscription.h"
-#include "src/SparkPresetBuilder.h"
-#include "src/SparkPresetJson.h"
-#include "src/SparkPresetPoller.h"
-#include "src/SparkPresetSelection.h"
-#include "src/SparkStatus.h"
-#include "src/SparkStreamReader.h"
+#include "src/protocol/SparkMessage.h"
+#include "src/application/SparkLooperControl.h"
+#include "src/platform/esp32/SparkLEDControl.h"
+#include "src/platform/esp32/SparkDisplayControl.h"
+#include "src/platform/esp32/SparkButtonHandler.h"
+#include "src/protocol/SparkInputQueue.h"
+#include "src/protocol/SparkCommandQueue.h"
+#include "src/application/SparkDataControl.h"
+#include "src/application/SparkAmpResponder.h"
+#include "src/application/preset/SparkBankNavigation.h"
+#include "src/application/SparkConnectionAttempt.h"
+#include "src/application/SparkModeConfig.h"
+#include "src/platform/esp32/SparkNotificationSubscription.h"
+#include "src/application/preset/SparkPresetRepository.h"
+#include "src/application/preset/SparkPresetControl.h"
+#include "src/application/preset/SparkPresetJson.h"
+#include "src/application/preset/SparkPresetPoller.h"
+#include "src/application/preset/SparkPresetSelection.h"
+#include "src/protocol/SparkSession.h"
+#include "src/application/SparkStatus.h"
+#include "src/protocol/SparkStreamReader.h"
+#include "src/input/SparkButtonMapping.h"
+#include "src/presentation/SparkTunerLeds.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +28,11 @@
 #include <sstream>
 
 uint32_t nativeMillis = 0;
+int nativePinValues[64] = {};
+BfButton *nativeButtons[64] = {};
+SparkButtonEvent lastButtonEvent = {SparkButtonEvent::NONE, 0, false};
+
+static void captureButtonEvent(const SparkButtonEvent &event) { lastButtonEvent = event; }
 
 static void check(bool condition, const char *description) {
     if (!condition) {
@@ -31,7 +45,7 @@ static MessageProcessStatus processAndApply(SparkStreamReader &reader, SparkStat
                                             ByteVector &block) {
     const MessageProcessStatus result = reader.processBlock(block);
     if (result == MSG_PROCESS_RES_COMPLETE || result == MSG_PROCESS_RES_REQUEST) {
-        reader.event().applyTo(status);
+        status.apply(reader.event());
     }
     return result;
 }
@@ -72,7 +86,7 @@ static void testRequestDecoding() {
           "a preset-number request is recognized");
     check(first.lastMessageType() == MSG_TYPE_NONE,
           "decoding an event does not mutate application state");
-    reader.event().applyTo(first);
+    first.apply(reader.event());
     check(first.lastMessageType() == MSG_REQ_CURR_PRESET_NUM,
           "the request is decoded to the expected message type");
     check(first.lastMessageNum() == 8,
@@ -196,11 +210,11 @@ static void testDecodedEventApplication() {
     block = protocolFrame(10, 0x03, 0x64, {3, 0xCA, 0x3F, 0, 0, 0});
     check(reader.processBlock(block) == MSG_PROCESS_RES_COMPLETE && status.note() == 0,
           "a decoded tuner event remains separate from application state");
-    reader.event().applyTo(status);
+    status.apply(reader.event());
     check(status.note() == 3 && std::fabs(status.noteOffset() - 0.5f) < 0.0001f,
           "applying a tuner event updates its note and offset");
     status.note() = 9;
-    reader.event().applyTo(status);
+    status.apply(reader.event());
     check(status.note() == 9, "a protocol event is applied only once");
 
     block = protocolFrame(11, 0x03, 0x6B, {0xCA, 0x3F, 0x40, 0, 0});
@@ -386,6 +400,74 @@ static void testLooperTiming() {
           "looper timing handles millisecond counter wraparound");
 }
 
+static void testLooperCommands() {
+    SparkLooperControl looper;
+    check(looper.playStopAction() == SparkLooperControl::PLAY &&
+              looper.recDubAction() == SparkLooperControl::RECORD &&
+              looper.undoRedoAction() == SparkLooperControl::NO_ACTION,
+          "an empty looper offers play and recording");
+    looper.applyCommand(0x04);
+    check(looper.isRecRunning() &&
+              looper.playStopAction() == SparkLooperControl::STOP_ALL &&
+              looper.recDubAction() == SparkLooperControl::STOP_RECORD_AND_PLAY,
+          "record command starts recording and changes available actions");
+    looper.applyCommand(0x07);
+    check(!looper.isRecRunning() && looper.isRecAvailable() &&
+              looper.recDubAction() == SparkLooperControl::DUB &&
+              looper.undoRedoAction() == SparkLooperControl::UNDO,
+          "record completion makes the recording available");
+    looper.isRecRunning() = true;
+    check(looper.recDubAction() == SparkLooperControl::STOP_RECORD,
+          "record while dubbing selects stop recording");
+    looper.isRecRunning() = false;
+    looper.applyCommand(0x08);
+    looper.applyCommand(0x0D);
+    check(looper.isPlaying() && looper.canRedo() &&
+              looper.playStopAction() == SparkLooperControl::STOP_PLAYING &&
+              looper.undoRedoAction() == SparkLooperControl::REDO,
+          "play and undo update looper state and available actions");
+    looper.applyCommand(0x0A);
+    check(!looper.isPlaying() && !looper.isRecAvailable() && !looper.canRedo(),
+          "delete resets looper state");
+    for (uint32_t t = 400; t <= 1600; t += 400) looper.tapTempo(t);
+    check(looper.bpm() == 150, "tap tempo averages the last intervals");
+    looper.tapTempo(4000);
+    looper.tapTempo(4500);
+    check(looper.bpm() == 150, "a long pause restarts tap tempo collection");
+}
+
+static void testLooperCommandSequencing() {
+    SparkLooperControl looper;
+    SparkLooperCommands commands(looper);
+    vector<SparkLooperCommands::Request> requests;
+    bool failDub = false;
+    auto send = [&](const SparkLooperCommands::Request &request) {
+        requests.push_back(request);
+        return !(failDub && !request.status && request.command == SPK_LOOPER_CMD_DUB);
+    };
+    check(commands.execute(SparkLooperCommands::RECORD, send) && requests.size() == 1 &&
+              requests[0].command == SPK_LOOPER_CMD_COUNTIN && looper.currentBar() == 0,
+          "recording sends count-in and waits for the first bar");
+    commands.tick(send);
+    check(requests.size() == 1, "record command waits while the count-in is running");
+    looper.setCurrentBar(1);
+    commands.tick(send);
+    commands.tick(send);
+    check(requests.size() == 2 && requests[1].command == SPK_LOOPER_CMD_REC,
+          "record command is sent once after count-in");
+    requests.clear();
+    check(commands.execute(SparkLooperCommands::STOP_RECORD, send) && requests.size() == 3 &&
+              requests[0].command == SPK_LOOPER_CMD_STOP_REC &&
+              requests[1].command == SPK_LOOPER_CMD_REC_COMPLETE && requests[2].status,
+          "stopping a new recording preserves command and status order");
+    requests.clear();
+    failDub = true;
+    check(!commands.execute(SparkLooperCommands::DUB, send) &&
+              requests.size() == 1 && requests[0].command == SPK_LOOPER_CMD_DUB &&
+              looper.isPlaying(),
+          "a failed dub does not send play and preserves the existing state transition");
+}
+
 static void testPresetPolling() {
     SparkPresetPoller poller;
     auto missing = [](int preset) { return preset == 1 || preset == 3; };
@@ -465,6 +547,440 @@ public:
     bool remove(const string &path) override { return files.erase(path) != 0; }
 };
 
+class FakeTransport : public SparkTransport {
+public:
+    bool connected = true;
+    int bleClientStarts = 0;
+    int bleServerStarts = 0;
+    int classicStarts = 0;
+    int disconnects = 0;
+    bool failWrites = false;
+    vector<ByteVector> sent;
+
+    bool isConnectionFound() const override { return false; }
+    bool isAmpConnected() const override { return connected; }
+    bool isAppConnected() const override { return connected; }
+    bool takeAmpNameRequest() override { return false; }
+    bool takeScanRestartRequest() override { return false; }
+    bool startConnection() override { return true; }
+    SparkConnectionAttempt::State takeConnectionResult() override { return SparkConnectionAttempt::IDLE; }
+    bool writeToAmp(ByteVector &data, bool) override {
+        if (failWrites) return false;
+        sent.push_back(data);
+        return true;
+    }
+    void initAmpClient() override { ++bleClientStarts; }
+    void startScan() override {}
+    bool isScanning() const override { return false; }
+    void startServer(BTMode mode) override {
+        if (mode == BT_MODE_BLE) ++bleServerStarts;
+        else if (mode == BT_MODE_SERIAL) ++classicStarts;
+    }
+    bool byteAvailable() override { return false; }
+    byte readByte() override { return 0; }
+    void setAmpMessageSize(int) override {}
+    void notifyClients(const vector<CmdData> &messages) override {
+        for (const auto &message : messages) sent.push_back(message.data);
+    }
+    bool hasSparkPeer() const override { return connected; }
+    void disconnectSparkPeer() override {
+        ++disconnects;
+        connected = false;
+    }
+};
+
+class FakePlatform : public SparkPlatform {
+public:
+    int keyboardInits = 0;
+    int keyboardStarts = 0;
+    int keyboardStops = 0;
+    int restarts = 0;
+    bool stoppedAfterInit = false;
+    ByteVector writtenKeys;
+
+    void initKeyboard(bool stopAfterInit) override {
+        ++keyboardInits;
+        stoppedAfterInit = stopAfterInit;
+    }
+    void startKeyboard() override { ++keyboardStarts; }
+    void stopKeyboard() override { ++keyboardStops; }
+    bool keyboardConnected() override { return true; }
+    void pressKey(uint8_t key) override { writtenKeys.push_back(key); }
+    void writeKey(uint8_t key) override { writtenKeys.push_back(key); }
+    void releaseKey(uint8_t key) override { writtenKeys.push_back(key); }
+    int readBattery(int) override { return 0; }
+    void restart() override { ++restarts; }
+};
+
+class FakeInputPort : public SparkInputPort {
+public:
+    bool init() override { return true; }
+    void push(const ByteVector &chunk) override { queue.push(chunk); }
+    void disconnect() override {
+        queue.clear();
+        queue.push({});
+    }
+    Result pop(ByteVector &chunk) override {
+        return queue.overflowed() ? INPUT_OVERFLOW : (queue.pop(chunk) ? RECEIVED : EMPTY);
+    }
+    void clear() override { queue.clear(); }
+    void markOverflow() override { queue.markOverflow(); }
+
+private:
+    SparkInputQueue queue;
+};
+
+static void testApplicationWithFakePlatform() {
+    std::ifstream input("data/DookieSoundGreenDay.json");
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    MemoryPresetStorage storage;
+    storage.files["/one.json"] = contents.str();
+    storage.files["/PresetList.txt"] = "one.json\n";
+    storage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+    {
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        check(app.init(SPARK_MODE_APP) == SPARK_MODE_APP &&
+                  transport.bleClientStarts == 1 && platform.keyboardInits == 1 &&
+                  platform.stoppedAfterInit && transport.bleServerStarts == 0 &&
+                  transport.classicStarts == 0,
+              "APP startup initializes the BLE client and independent keyboard only");
+        check(app.getCurrentPresetNum() && !transport.sent.empty(),
+              "the real application sends commands through the injected transport");
+        const size_t sentBeforeFailure = transport.sent.size();
+        transport.failWrites = true;
+        check(!app.getCurrentPresetNum() && transport.connected && transport.disconnects == 0 &&
+                  transport.sent.size() == sentBeforeFailure,
+              "a failed command is reported without disconnecting the amp");
+        transport.failWrites = false;
+        check(app.getCurrentPresetNum() && transport.sent.size() == sentBeforeFailure + 1,
+              "a later command can be sent after a write failure");
+        const Preset preset = app.presetControl().getPreset(1, 1);
+        SparkMessage encoder;
+        check(encoder.changePreset(preset, DIR_TO_SPARK, 1).size() > 1,
+              "the preset fixture produces multiple command blocks");
+        check(app.changePreset(preset), "a multi-block preset command starts");
+        const ByteVector &firstBlock = transport.sent.back();
+        check(firstBlock.size() > 18 && firstBlock[16] == 0xF0,
+              "the preset command contains a sequence number");
+        const byte presetSequence = firstBlock[18];
+        const size_t sentBeforeAck = transport.sent.size();
+        check(app.getSerialNumber() && transport.sent.size() == sentBeforeAck,
+              "later commands wait for the preset acknowledgment");
+        transport.failWrites = true;
+        ByteVector intermediateAck = protocolFrame(presetSequence, 0x05, 0x01, {});
+        app.processSparkData(intermediateAck);
+        check(transport.connected && transport.disconnects == 0 &&
+                  transport.sent.size() == sentBeforeAck,
+              "a failed later preset block does not disconnect");
+        transport.failWrites = false;
+        ByteVector lateAck = protocolFrame(presetSequence, 0x04, 0x01, {});
+        app.processSparkData(lateAck);
+        check(transport.sent.size() == sentBeforeAck && app.getFirmwareVersion() &&
+                  transport.sent.size() == sentBeforeAck + 1,
+              "late acknowledgments cannot resume discarded commands, and new commands work");
+        transport.connected = false;
+        const int bank = app.presetControl().pendingBank();
+        app.changeBank(true);
+        check(app.presetControl().pendingBank() == bank,
+              "application rejects preset navigation while disconnected");
+        transport.connected = true;
+        ByteVector tuner = protocolFrame(3, 0x03, 0x64, {2, 0xCA, 0x3F, 0, 0, 0});
+        app.processSparkData(tuner);
+        check(std::fabs(app.status().noteOffset() - 0.5f) < 0.0001f,
+              "the real application applies an incoming protocol event");
+        app.switchSubMode(SUB_MODE_LOOPER);
+        keyboardKeyDefinition key = {1, 'a', 0x81, 1, "a"};
+        app.sendButtonPressAsKeyboard(key);
+        check(platform.keyboardStarts == 1 &&
+                  platform.writtenKeys == (ByteVector{0x81, 'a', 'a', 0x81}) &&
+                  app.lastKeyboardButtonPressed() == 1,
+              "looper keyboard actions are routed through the platform");
+        const SparkButtonEvent keyEvent = SparkButtonMapping::buttonAction(
+            SparkButtonMapping::KEYBOARD, BUTTON_PRESET1_GPIO, false);
+        app.handleButtonEvent(keyEvent);
+        check(app.lastKeyboardButtonPressed() == 1 && platform.writtenKeys.size() > 4,
+              "translated button actions drive the application keyboard");
+        const SparkButtonEvent configEvent = SparkButtonMapping::buttonAction(
+            SparkButtonMapping::LOOPER_CONFIG, BUTTON_PRESET2_GPIO, false);
+        const byte previousCount = app.looperControl().looperSetting().count;
+        app.handleButtonEvent(configEvent);
+        check(app.looperControl().looperSetting().count != previousCount,
+              "translated looper configuration actions update application state");
+        incoming.markOverflow();
+        app.checkForUpdates();
+        check(transport.disconnects == 1, "input overflow disconnects through the transport");
+    }
+
+    for (BTMode mode : {BT_MODE_BLE, BT_MODE_SERIAL}) {
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        storage.files["/config/BTMode.config"] = std::to_string(mode);
+        SparkDataControl app(transport, platform, incoming, storage);
+        check(app.init(SPARK_MODE_AMP) == SPARK_MODE_AMP &&
+                  transport.bleServerStarts == (mode == BT_MODE_BLE ? 1 : 0) &&
+                  transport.classicStarts == (mode == BT_MODE_SERIAL ? 1 : 0) &&
+                  transport.bleClientStarts == 0 && platform.keyboardInits == 0,
+              "AMP startup activates only the selected server transport");
+        SparkMessage message;
+        ByteVector request = message.getSerialNumber(8)[0].data;
+        app.processSparkData(request);
+        check(!transport.sent.empty(), "AMP requests are answered through the transport");
+        app.toggleBTMode();
+        check(platform.restarts == 1 &&
+                  storage.files["/config/BTMode.config"] ==
+                      std::to_string(mode == BT_MODE_BLE ? BT_MODE_SERIAL : BT_MODE_BLE),
+              "switching AMP transport persists the selection and requests restart");
+    }
+}
+
+static void testPresetControlActions() {
+    MemoryPresetStorage storage;
+    std::ifstream input("data/DookieSoundGreenDay.json");
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    storage.files["/one.json"] = contents.str();
+    storage.files["/PresetList.txt"] = "one.json\n";
+    storage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+    SparkStatus status;
+    SparkPresetControl control(status, storage);
+    control.init(SPARK_MODE_APP);
+    SparkPresetControl::Action action = control.switchPreset(2, false, SPARK_MODE_APP);
+    check(action.type == SparkPresetControl::Action::CHANGE_HARDWARE && action.presetNumber == 2,
+          "preset control returns a hardware selection intent");
+    check(control.increasePresetLooper(SPARK_MODE_APP, SUB_MODE_LOOPER, false).type ==
+              SparkPresetControl::Action::NONE,
+          "looper preset selection is rejected while disconnected");
+    check(control.updateFromSparkResponseHWPreset(2),
+          "an uncached hardware preset requests a current-preset refresh");
+    control.increaseBank(SPARK_MODE_APP);
+    action = control.switchPreset(1, false, SPARK_MODE_APP);
+    check(action.type == SparkPresetControl::Action::CHANGE_CUSTOM &&
+              !control.pendingPreset().isEmpty,
+          "a valid custom preset returns a change intent without copying its payload");
+    check(control.switchPreset(1, false, SPARK_MODE_AMP).type == SparkPresetControl::Action::NONE,
+          "APP preset actions are not returned in AMP mode");
+    SparkPresetControl pollControl(status, storage);
+    pollControl.init(SPARK_MODE_APP);
+    nativeMillis = 3001;
+    SparkPresetPoller::Action poll = pollControl.pollMissingHWPresets(nativeMillis, false);
+    check(poll.type == SparkPresetPoller::NONE, "disconnected polling does not request presets");
+    poll = pollControl.pollMissingHWPresets(nativeMillis, true);
+    check(poll.type == SparkPresetPoller::REQUEST_CURRENT,
+          "preset polling returns an intent without sending a command");
+    nativeMillis = 0;
+}
+
+static void testAmpResponder() {
+    MemoryPresetStorage storage;
+    std::ifstream input("data/DookieSoundGreenDay.json");
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    storage.files["/one.json"] = contents.str();
+    storage.files["/PresetList.txt"] = "one.json\n";
+    storage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+    SparkStatus status;
+    SparkPresetControl presets(status, storage);
+    presets.init(SPARK_MODE_AMP);
+    SparkMessage message;
+    vector<CmdData> response;
+    const ByteVector checksums = {1, 2, 3, 4};
+    check(SparkAmpResponder::build(MSG_REQ_SERIAL, 8, checksums, presets, message, response) &&
+              response.size() == 1 && response[0].data == message.sendSerialNumber(8)[0].data,
+          "AMP serial requests produce the expected sequence and response");
+    check(SparkAmpResponder::build(MSG_REQ_PRESET_CHK, 9, checksums, presets, message, response) &&
+              response.size() == 1 && response[0].data == message.sendHWChecksums(9, checksums)[0].data,
+          "AMP checksum requests use the supplied checksums");
+    const MessageType requests[] = {MSG_REQ_PRESET1, MSG_REQ_PRESET2, MSG_REQ_PRESET3, MSG_REQ_PRESET4};
+    for (int i = 0; i < 4; ++i) {
+        Preset preset = presets.getPreset(1, i + 1);
+        preset.presetNumber = i;
+        const vector<CmdData> expected = message.changePreset(preset, DIR_FROM_SPARK, 10);
+        check(SparkAmpResponder::build(requests[i], 10, checksums, presets, message, response) &&
+                  response.size() == expected.size(),
+              "AMP preset requests return the correct number of response blocks");
+        for (size_t block = 0; block < expected.size(); ++block) {
+            check(response[block].data == expected[block].data,
+                  "AMP preset responses preserve preset numbering and wire data");
+        }
+    }
+    check(!SparkAmpResponder::build(MSG_REQ_INVALID, 11, checksums, presets, message, response),
+          "unsupported AMP requests do not produce a response");
+}
+
+static void testPresentation() {
+    using namespace SparkButtonMapping;
+    const SparkButtonEvent preset = buttonAction(PRESET, BUTTON_PRESET3_GPIO, false);
+    const SparkButtonEvent effect = buttonAction(EFFECT, BUTTON_DRIVE_GPIO, false);
+    const SparkButtonEvent keyboard = buttonAction(KEYBOARD, BUTTON_PRESET2_GPIO, true);
+    check(preset.type == SparkButtonEvent::SELECT_PRESET && preset.value == 3 &&
+              effect.type == SparkButtonEvent::TOGGLE_EFFECT && effect.value == INDEX_FX_DRIVE &&
+              keyboard.type == SparkButtonEvent::KEYBOARD_KEY && keyboard.value == 2 && keyboard.longPress &&
+              buttonAction(BANK, BUTTON_BANK_DOWN_GPIO, false).type == SparkButtonEvent::PREVIOUS_BANK &&
+              buttonAction(KEYBOARD_SWITCH, BUTTON_BANK_UP_GPIO, true).type == SparkButtonEvent::NEXT_KEYBOARD &&
+              buttonAction(BANK, BUTTON_PRESET1_GPIO, false).type == SparkButtonEvent::NONE,
+          "button categories translate to application actions without ButtonFever");
+    check(looperButton(BUTTON_PRESET1_GPIO, false, false) == SparkButtonEvent::RECORD_DUB &&
+              looperButton(BUTTON_PRESET2_GPIO, false, false) == SparkButtonEvent::PLAY_STOP &&
+              looperButton(BUTTON_PRESET3_GPIO, false, false) == SparkButtonEvent::UNDO_REDO &&
+              looperButton(BUTTON_PRESET4_GPIO, false, false) == SparkButtonEvent::RECORD_STATUS &&
+              looperButton(BUTTON_BANK_DOWN_GPIO, false, false) == SparkButtonEvent::TAP_TEMPO &&
+              looperButton(BUTTON_BANK_UP_GPIO, false, false) == SparkButtonEvent::LOOPER_STATUS &&
+              looperButton(BUTTON_PRESET3_GPIO, true, false) == SparkButtonEvent::DELETE_RECORDING &&
+              looperButton(BUTTON_PRESET1_GPIO, true, false) == SparkButtonEvent::NO_LOOPER_ACTION,
+          "looper button actions preserve short and long press mappings");
+    check(looperButton(BUTTON_PRESET1_GPIO, false, true) == SparkButtonEvent::CHANGE_BARS &&
+              looperButton(BUTTON_PRESET2_GPIO, false, true) == SparkButtonEvent::TOGGLE_COUNT &&
+              looperButton(BUTTON_PRESET3_GPIO, false, true) == SparkButtonEvent::TOGGLE_CLICK &&
+              looperButton(BUTTON_BANK_DOWN_GPIO, false, true) == SparkButtonEvent::TAP_TEMPO &&
+              looperButton(BUTTON_BANK_UP_GPIO, false, true) == SparkButtonEvent::NO_LOOPER_ACTION &&
+              looperButton(BUTTON_PRESET1_GPIO, true, true) == SparkButtonEvent::RESET_SETTINGS,
+          "looper configuration maps buttons independently of ButtonFever");
+    check(SparkPresentation::tunerLeds(-50) == 0 &&
+              SparkPresentation::tunerLeds(-49) == 3 &&
+              SparkPresentation::tunerLeds(-20) == 2 &&
+              SparkPresentation::tunerLeds(-5) == 2 &&
+              SparkPresentation::tunerLeds(0) == 6 &&
+              SparkPresentation::tunerLeds(5) == 4 &&
+              SparkPresentation::tunerLeds(21) == 12,
+          "tuner LEDs preserve threshold boundaries");
+    KeyboardMapping mapping;
+    mapping.keyboardShortPress.push_back({1, 'a', 0, 0, "a"});
+    mapping.keyboardLongPress.push_back({11, 'b', 0, 0, "b"});
+    const keyboardKeyDefinition *shortKey = SparkKeyboardControl::keyboardKey(mapping, 1, false);
+    const keyboardKeyDefinition *longKey = SparkKeyboardControl::keyboardKey(mapping, 1, true);
+    check(shortKey && shortKey->key == 'a' && longKey && longKey->key == 'b' &&
+              !SparkKeyboardControl::keyboardKey(mapping, 0, false) &&
+              !SparkKeyboardControl::keyboardKey(mapping, 2, true),
+          "keyboard mapping selects the press type and rejects out-of-range buttons");
+}
+
+static void testLedController() {
+    Preset preset;
+    SparkLedState state = {
+        SPARK_MODE_APP, SUB_MODE_PRESET, preset, 2, false, false, 0,
+        0, false, false, false, false, false, false, 0
+    };
+    SparkLEDControl leds;
+    leds.updateLEDs(state);
+    check(nativePinValues[LED_PRESET1_GPIO] == LOW &&
+              nativePinValues[LED_PRESET2_GPIO] == HIGH,
+          "preset LEDs reflect the active preset");
+    state.isInitBoot = true;
+    leds.updateLEDs(state);
+    check(nativePinValues[LED_PRESET2_GPIO] == LOW,
+          "LEDs stay off during initial connection");
+    state.isInitBoot = false;
+    state.subMode = SUB_MODE_TUNER;
+    leds.updateLEDs(state);
+    check(nativePinValues[LED_PRESET1_GPIO] == LOW &&
+              nativePinValues[LED_PRESET2_GPIO] == HIGH &&
+              nativePinValues[LED_PRESET3_GPIO] == HIGH &&
+              nativePinValues[LED_PRESET4_GPIO] == LOW,
+          "LED controller displays the tuner state");
+    state.operationMode = SPARK_MODE_KEYBOARD;
+    state.pressedKey = 13;
+    leds.updateLEDs(state);
+    check(nativePinValues[LED_PRESET3_GPIO] == HIGH,
+          "long keyboard presses select the corresponding LED");
+    state.operationMode = SPARK_MODE_AMP;
+    state.editingPreset = true;
+    state.presetNumToEdit = 0;
+    leds.updateLEDs(state);
+    check(nativePinValues[LED_PRESET1_GPIO] == HIGH &&
+              nativePinValues[LED_PRESET2_GPIO] == HIGH &&
+              nativePinValues[LED_PRESET3_GPIO] == HIGH &&
+              nativePinValues[LED_PRESET4_GPIO] == HIGH,
+          "preset editing indicates that a slot must be selected");
+}
+
+static void testButtonAdapter() {
+    SparkButtonHandler buttons;
+    buttons.setEventHandler(captureButtonEvent);
+    buttons.configureButtons(SPARK_MODE_APP, SUB_MODE_PRESET);
+    nativeButtons[BUTTON_PRESET3_GPIO]->emit(BfButton::SINGLE_PRESS);
+    check(lastButtonEvent.type == SparkButtonEvent::SELECT_PRESET && lastButtonEvent.value == 3,
+          "preset button callback emits a preset selection");
+    nativeButtons[BUTTON_BANK_DOWN_GPIO]->emit(BfButton::LONG_PRESS);
+    check(lastButtonEvent.type == SparkButtonEvent::TOGGLE_TUNER,
+          "preset mode long press emits a tuner action");
+    buttons.configureButtons(SPARK_MODE_APP, SUB_MODE_LOOP_CONTROL);
+    nativeButtons[BUTTON_PRESET3_GPIO]->emit(BfButton::LONG_PRESS);
+    check(lastButtonEvent.type == SparkButtonEvent::LOOPER_ACTION &&
+              lastButtonEvent.value == SparkButtonEvent::DELETE_RECORDING,
+          "looper long press emits the delete recording action");
+    buttons.configureButtons(SPARK_MODE_AMP, SUB_MODE_PRESET);
+    nativeButtons[BUTTON_BANK_UP_GPIO]->emit(BfButton::LONG_PRESS);
+    check(lastButtonEvent.type == SparkButtonEvent::TOGGLE_BLUETOOTH,
+          "AMP mode long press emits a transport toggle");
+    buttons.configureButtons(SPARK_MODE_KEYBOARD, SUB_MODE_PRESET);
+    nativeButtons[BUTTON_PRESET2_GPIO]->emit(BfButton::LONG_PRESS);
+    check(lastButtonEvent.type == SparkButtonEvent::KEYBOARD_KEY &&
+              lastButtonEvent.value == 2 && lastButtonEvent.longPress,
+          "keyboard mode preserves the long press and button number");
+    buttons.setEventHandler(nullptr);
+}
+
+static void testDisplayEvents() {
+    MemoryPresetStorage storage;
+    SparkStatus status;
+    SparkPresetControl preset(status, storage);
+    SparkLooperControl looper;
+    KeyboardMapping keyboard;
+    for (int i = 0; i < 6; ++i) {
+        keyboard.keyboardShortPress.push_back({static_cast<uint8_t>(i + 1), 'a', 0, 0, "a"});
+        keyboard.keyboardLongPress.push_back({static_cast<uint8_t>(i + 11), 'b', 0, 0, "b"});
+    }
+    string pressed = "a";
+    string response = "";
+    SparkDisplayState state = {
+        SPARK_MODE_KEYBOARD, SUB_MODE_PRESET, BT_MODE_BLE, false, true,
+        pressed, keyboard,
+        {preset.activePreset(), preset.pendingPreset(), preset.appReceivedPreset(),
+         response, preset.activePresetNum(), preset.activeBank(), preset.pendingBank(),
+         preset.activeHWBank(), preset.pendingHWBank(), preset.numberOfHWBanks(), preset.presetEditMode()},
+        {looper.currentBeat(), looper.currentBar(), looper.totalBars(), looper.bpm()},
+        {status.noteString(), status.noteOffsetCents(), status.inputVolume(), status.isVolumeChanged(),
+         status.ampBatteryChargingStatus()}
+#ifdef ENABLE_BATTERY_STATUS_INDICATOR
+        , BATTERY_LEVEL_3
+#endif
+    };
+    SparkDisplayControl display;
+    nativeMillis = 0;
+    display.init(state);
+    SparkDisplayEvents events = display.update(state);
+    check(events.keyboardChangeShown && !events.keyboardPressExpired,
+          "display reports the shown keyboard layout without mutating application state");
+    state.keyboardChanged = false;
+    nativeMillis += 500;
+    events = display.update(state);
+    check(!events.keyboardChangeShown && events.keyboardPressExpired && pressed == "a",
+          "display reports keyboard press expiry without clearing application state");
+    state.operationMode = SPARK_MODE_APP;
+    state.subMode = SUB_MODE_TUNER;
+    status.isVolumeChanged() = true;
+    state.status.volumeChanged = status.isVolumeChanged();
+    events = display.update(state);
+    check(!events.volumeChangeShown && status.isVolumeChanged(),
+          "volume notification remains pending while the tuner is visible");
+    state.subMode = SUB_MODE_PRESET;
+    events = display.update(state);
+    check(events.volumeChangeShown && status.isVolumeChanged(),
+          "display reports a volume notification without consuming it");
+    state.status.volumeChanged = false;
+    response = "Saved";
+    nativeMillis += 5000;
+    events = display.update(state);
+    check(events.presetResponseShown && preset.responseMsg().empty(),
+          "display renders the supplied preset response independently of the controller");
+    nativeMillis = 0;
+}
+
 static void testPresetStorage() {
     std::ifstream input("data/DookieSoundGreenDay.json");
     std::ostringstream contents;
@@ -474,7 +990,7 @@ static void testPresetStorage() {
     storage.files["/old.json"] = contents.str();
     storage.files["/PresetList.txt"] = "-- Bank 1\nold.json\n";
     storage.files["/PresetListUUIDs.txt"] = "-- Bank 1\nold.json old-uuid\n";
-    SparkPresetBuilder builder(storage, ampSerial);
+    SparkPresetRepository builder(storage, ampSerial);
     builder.init();
     Preset old = builder.getPreset(1, 1);
     check(!old.isEmpty && old.name == "Dookie Sound - Green Day",
@@ -513,7 +1029,7 @@ static void testPresetStorage() {
     check(builder.storePreset(copy, 1, 1) != STORE_PRESET_OK &&
           storage.exists("/.ignitron-preset-update"),
           "a failed rollback leaves recovery pending");
-    SparkPresetBuilder retry(storage, ampSerial);
+    SparkPresetRepository retry(storage, ampSerial);
     retry.init();
     check(storage.files["/PresetList.txt"] == oldList &&
           storage.files["/PresetListUUIDs.txt"] == oldUuids &&
@@ -524,7 +1040,7 @@ static void testPresetStorage() {
     storage.files["/.ignitron-preset-uuids.bak"] = oldUuids;
     storage.files["/.ignitron-preset-update"] = "1";
     storage.files["/PresetList.txt"] = "interrupted";
-    SparkPresetBuilder restarted(storage, ampSerial);
+    SparkPresetRepository restarted(storage, ampSerial);
     restarted.init();
     check(storage.files["/PresetList.txt"] == oldList &&
           storage.files["/PresetListUUIDs.txt"] == oldUuids &&
@@ -544,7 +1060,7 @@ static void testPresetStorage() {
     MemoryPresetStorage legacy;
     legacy.files["/old.json"] = contents.str();
     legacy.files["/PresetList.txt"] = "old.json\n";
-    SparkPresetBuilder legacyBuilder(legacy, ampSerial);
+    SparkPresetRepository legacyBuilder(legacy, ampSerial);
     legacyBuilder.init();
     check(legacy.files["/PresetListUUIDs.txt"].find('\n') ==
               legacy.files["/PresetListUUIDs.txt"].rfind('\n'),
@@ -598,6 +1114,62 @@ static void testCommandQueue() {
           "transport failures are reported");
     check(queue.enqueue({following}) && queue.pump(0, send) && sent.back() == 3,
           "transport failures discard the interrupted command");
+}
+
+static void testSession() {
+    SparkSession session;
+    SparkStatus status;
+    SparkMessage message;
+    ByteVector request = message.getCurrentPresetNum(8)[0].data;
+    check(session.receive(request).status == MSG_PROCESS_RES_REQUEST &&
+              status.lastMessageType() == MSG_TYPE_NONE,
+          "the session decodes without mutating application status");
+    status.apply(session.reader().event());
+    check(status.lastMessageType() == MSG_REQ_CURR_PRESET_NUM && status.lastMessageNum() == 8,
+          "the application can explicitly apply the session's decoded event");
+    CmdData first;
+    first.msgNum = session.nextMessageNumber();
+    first.cmd = 1;
+    first.subcmd = 1;
+    first.data = {1};
+    CmdData second = first;
+    second.data = {2};
+    check(session.enqueue({first, second}, 0xEE) && session.nextMessageNumber() == 2,
+          "the session assigns the next sequence after accepting a command");
+    ByteVector sent;
+    auto send = [&sent](const CmdData &block) {
+        sent.push_back(block.data[0]);
+        return true;
+    };
+    bool dropped = false;
+    check(session.pump(100, send, dropped) && sent == ByteVector{1} && !dropped,
+          "the session sends the first block and waits for an acknowledgment");
+    ByteVector ackFrame = protocolFrame(first.msgNum, 0x05, 0x01, {});
+    check(session.receive(ackFrame).status == MSG_PROCESS_RES_COMPLETE,
+          "the session decodes an intermediate acknowledgment");
+    AckData ack = session.reader().getLastAckAndEmpty();
+    check(session.acceptAck(ack) && session.pump(101, send, dropped) &&
+              sent == (ByteVector{1, 2}),
+          "a matching acknowledgment releases the next block");
+    check(session.timedOut(10101), "the session exposes its acknowledgment timeout");
+    session.clearInputAndOutgoing();
+    check(!session.timedOut(10101), "disconnect recovery clears session sequencing");
+
+    CmdData looper;
+    looper.msgNum = session.nextMessageNumber();
+    looper.cmd = 1;
+    looper.subcmd = 0x75;
+    looper.detail = 4;
+    looper.data = {3};
+    check(session.enqueue({looper}, 0xEE) && session.pump(102, send, dropped),
+          "the session sends a looper command");
+    byte looperCommand = 0;
+    check(!session.takeLooperAck(looper.msgNum + 1, looperCommand) &&
+              session.takeLooperAck(looper.msgNum, looperCommand) && looperCommand == 4 &&
+              !session.takeLooperAck(looper.msgNum, looperCommand),
+          "looper acknowledgments match once by sequence");
+    session.reset();
+    check(session.nextMessageNumber() == 1, "reset restores the initial sequence");
 }
 
 static void testBankNavigation() {
@@ -730,10 +1302,20 @@ int main() {
     testPresetJson();
     testModeConfig();
     testLooperTiming();
+    testLooperCommands();
+    testLooperCommandSequencing();
     testPresetPolling();
     testInputQueue();
     testPresetStorage();
+    testPresetControlActions();
+    testAmpResponder();
+    testPresentation();
+    testLedController();
+    testButtonAdapter();
+    testDisplayEvents();
+    testApplicationWithFakePlatform();
     testCommandQueue();
+    testSession();
     testBankNavigation();
     testConnectionAttempt();
     testNotificationSubscription();

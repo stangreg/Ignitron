@@ -33,8 +33,42 @@ There is a number of custom libraries used on top of the standard ones to use wi
 | ESP32-BLE-Keyboard | 0.3.2 | Keyboard used for the looper app control | [GitHub](https://github.com/T-vK/ESP32-BLE-Keyboard) |
 | NimBLE-Arduino  | 1.4.3 | BLE library | Arduino IDE Library |
 
-## Stucture of the code
+## Structure of the code
 A (rudimentary and incomplete) doxygen documentation has been created [here](https://github.com/stangreg/Ignitron/blob/main/doxygen/html/index.html).\
+
+The sketch constructs the application and its transport, input, platform and
+storage dependencies. `SparkDataControl` coordinates application state;
+`SparkSession` owns protocol sequencing and produces decoded events, which the
+application applies to its status. Preset and looper controllers own their
+respective state and rules. Preset operations return actions for
+the application to execute. `SparkAmpResponder` builds AMP-mode responses;
+looper command sequencing runs beside looper state and uses a temporary sender
+supplied by the coordinator.
+
+- `application/` contains the coordinator, status, ports, keyboard and looper
+  logic; `application/preset/` groups preset navigation, storage and editing.
+  The transport port selects the AMP server by configured mode; platform code
+  owns the Classic and NimBLE server implementations.
+- `protocol/` contains message encoding, decoding, events and session queues.
+- `input/` maps configured button presses to application actions independently
+  of the button driver.
+- `shared/` contains shared types and utilities.
+- `presentation/` contains display/LED input snapshots, display events and shared
+  presentation decisions. The display and LEDs receive read-only values and
+  references to existing presets, not application controllers; the
+  sketch applies any display events back to the application.
+- `platform/esp32/` contains Bluetooth, BLE keyboard, FreeRTOS input, LittleFS,
+  button, display and LED adapters. The button adapter emits translated events;
+  it does not depend on the application or execute application actions.
+- `Config_Definitions.h` remains at the root for hardware configuration.
+  Arduino types and `millis()` are still used in shared code; native tests
+  provide a small compatibility shim.
+
+The Arduino loop owns application and protocol state. Bluetooth callbacks hand
+incoming data off through the synchronized bounded input queue. APP uses the
+NimBLE amp client; AMP starts the configured NimBLE or Classic server and a
+mode change takes effect after restart. The independent BLE keyboard remains
+available in APP looper mode.
 
 ### Class structure
 | Class/File | Function |
@@ -43,18 +77,19 @@ A (rudimentary and incomplete) doxygen documentation has been created [here](htt
 | SparkBTControl | Coordinates the BLE amp client, BLE app server, and Classic app transport selected at startup. |
 | SparkClassicTransport | Implements the Classic Bluetooth app connection. |
 | SparkBLEKeyboard | BLE Keyboard class, inherited from BleKeyboard. Adds start method to enable/disable easily |
-| SparkButtonHandler | Registers HW button presses and delegates execution to the control classes. |
+| SparkButtonHandler | Registers hardware buttons and emits application button events. |
 | **SparkDataControl** | **Owns the application status, preset control and looper control, and coordinates data flow.** |
 | SparkDisplayControl | This controls which information is shown when on the display |
 | SparkHelper | Few helper functions for byte manipulation |
 | SparkLEDControl | Controls the LEDs depending on current status |
 | SparkMessage | Builds command messages to be sent to the Spark Amp via BLE |
-| SparkPresetBuilder | This transforms JSON file input to presets and vice versa, also builds the preset banks. |
+| SparkSession | Owns message sequencing, outgoing command/ACK handling and the protocol reader. |
+| SparkPresetRepository | Manages preset files, bank indexes, recovery and hardware preset cache. |
 | SparkPresetJson | Converts parsed preset JSON into the shared preset model. |
 | SparkPresetControl | Manages current status of active and pending presets and switching between presets. |
 | SparkStatus | Holds the current messages received from the app (preset, number, looper status etc.); owned by SparkDataControl. |
 | SparkStreamReader | Decodes received Spark Amp or Spark App data into protocol events. |
-| SparkProtocolEvent | Applies validated protocol events to application state. |
+| SparkProtocolEvent | Carries decoded protocol data for the application status to apply. |
 | SparkTypes | Container class to hold Preset and CommandData structs |
 | Config_Definitions | Configuration items to map LEDs and buttons to GPIOs, enable DEBUG mode, enable additional features, and other technical definitions |
 
@@ -73,12 +108,13 @@ pio run -e native -t run-native-tests
 
 In VS Code, select **PlatformIO: native > Custom > Run native tests** from
 Project Tasks. The tests exercise
-production protocol framing, command ordering, preset storage with an in-memory
-fake, preset JSON conversion, scheduling and startup-mode parsing with a small
-host Arduino compatibility shim. They also cover preset navigation and BLE
-notification-subscription outcomes using fakes. They do not test Bluetooth,
-FreeRTOS, LittleFS, the display, or physical hardware. Build the firmware separately with
-`pio run -e node32s`.
+the real application with fake transport, platform, input and in-memory storage;
+protocol framing and ACK ordering; preset storage, navigation and JSON;
+looper scheduling and command ordering; startup modes; button events; and
+selected LED/display behavior with fake hardware drivers. They do not
+validate actual Bluetooth, FreeRTOS,
+LittleFS, display rendering, or physical hardware. Build the firmware
+separately with `pio run -e node32s`.
 
 The firmware does not format LittleFS automatically if mounting fails. Preset
 list updates use backup files and a recovery marker; an interrupted update is
