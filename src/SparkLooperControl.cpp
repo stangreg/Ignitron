@@ -15,7 +15,7 @@ bool SparkLooperControl::isPlaying_ = false;
 bool SparkLooperControl::canRedo_ = false;
 bool SparkLooperControl::canUndo_ = false;
 int SparkLooperControl::loopCount_ = 0;
-unsigned long SparkLooperControl::lastBeatTimestamp = 0;
+uint32_t SparkLooperControl::lastBeatTimestamp = 0;
 
 SparkLooperControl::SparkLooperControl() {
     // looperSetting_ = new LooperSetting();
@@ -32,24 +32,35 @@ void SparkLooperControl::init() {
     beatInterval_ = 60000 / looperSetting_.bpm;
 }
 
-void SparkLooperControl::run(void *args) {
+void SparkLooperControl::tick(uint32_t now) {
+    if (looperSetting_.bpm > 0) {
+        beatInterval_ = 60000.0f / looperSetting_.bpm;
+    }
+    if (resetTrigger_) {
+        resetAt(now);
+    }
 
-    while (true) {
-        int bpm = looperSetting_.bpm;
-        if (bpm > 0) {
-            beatInterval_ = (float)60000 / bpm;
-        }
-        if (resetTrigger_) {
-            reset();
-        }
-
-        unsigned long now = millis();
-        if ((now - lastBeatTimestamp) >= (beatInterval_ / 2)) {
-            lastBeatTimestamp = now;
-            beatOnOff_ = !(beatOnOff_);
-            if (looperStarted && beatOnOff_) {
-                increaseBeat();
+    const uint32_t halfBeat = max(1U, static_cast<uint32_t>(ceilf(beatInterval_ / 2)));
+    const uint32_t transitions = (now - lastBeatTimestamp) / halfBeat;
+    if (transitions == 0) {
+        return;
+    }
+    lastBeatTimestamp += transitions * halfBeat;
+    uint32_t beats = (transitions / 2) + ((!beatOnOff_ && transitions % 2) ? 1 : 0);
+    if (transitions % 2) {
+        beatOnOff_ = !beatOnOff_;
+    }
+    if (looperStarted && beats > 0) {
+        increaseBeat();
+        --beats;
+        if (beats > 0 && looperSetting_.bars > 0) {
+            const uint32_t position = static_cast<uint32_t>(currentBeat_ - 1) + beats;
+            const uint32_t completedBars = position / beatsPerBar_;
+            currentBeat_ = position % beatsPerBar_ + 1;
+            if (completedBars > 0) {
+                currentBar_ = (currentBar_ + completedBars - 1) % looperSetting_.bars + 1;
             }
+            increaseBar_ = currentBeat_ == beatsPerBar_;
         }
     }
 }
@@ -109,9 +120,13 @@ void SparkLooperControl::increaseBeat() {
 }
 
 void SparkLooperControl::reset() {
+    resetAt(millis());
+}
+
+void SparkLooperControl::resetAt(uint32_t now) {
     currentBeat_ = 1;
     currentBar_ = 1;
     increaseBar_ = false;
     resetTrigger_ = false;
-    lastBeatTimestamp = millis();
+    lastBeatTimestamp = now;
 }

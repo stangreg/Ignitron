@@ -31,7 +31,7 @@ There is a number of custom libraries used on top of the standard ones to use wi
 | ArduinoJson | 7.3.0 | JSON document parsing | Arduino IDE Library |
 | ButtonFever | 1.0.0 | Button library | Arduino IDE Library |
 | ESP32-BLE-Keyboard | 0.3.2 | Keyboard used for the looper app control | [GitHub](https://github.com/T-vK/ESP32-BLE-Keyboard) |
-| NimBLE-Arduino  | 1.4.1 | BLE library | Arduino IDE Library |
+| NimBLE-Arduino  | 1.4.3 | BLE library | Arduino IDE Library |
 
 ## Stucture of the code
 A (rudimentary and incomplete) doxygen documentation has been created [here](https://github.com/stangreg/Ignitron/blob/main/doxygen/html/index.html).\
@@ -49,6 +49,7 @@ A (rudimentary and incomplete) doxygen documentation has been created [here](htt
 | SparkLEDControl | Controls the LEDs depending on current status |
 | SparkMessage | Builds command messages to be sent to the Spark Amp via BLE |
 | SparkPresetBuilder | This transforms JSON file input to presets and vice versa, also builds the preset banks. |
+| SparkPresetJson | Converts parsed preset JSON into the shared preset model. |
 | SparkPresetControl | Manages current status of active and pending presets and switching between presets. |
 | SparkStatus | Holds the current messages received from the app (preset, number, looper status etc.). |
 | SparkStreamReader | Decoding of received data from Spark Amp or Spark App for further processing |
@@ -59,6 +60,36 @@ A (rudimentary and incomplete) doxygen documentation has been created [here](htt
 After setting up the project in the IDE, the code should build with the standard tool chain.
 
 To compile, add the switch **`-D USE_NIMBLE`** to the compile options.
+
+### Native tests
+
+From the project directory, build and run the native tests without an ESP32:
+
+```sh
+pio run -e native -t run-native-tests
+```
+
+In VS Code, select **PlatformIO: native > Custom > Run native tests** from
+Project Tasks. The tests exercise
+production protocol framing, command ordering, preset storage with an in-memory
+fake, preset JSON conversion, scheduling and startup-mode parsing with a small
+host Arduino compatibility shim. They do not test Bluetooth,
+FreeRTOS, LittleFS, the display, or physical hardware. Build the firmware separately with
+`pio run -e node32s`.
+
+The firmware does not format LittleFS automatically if mounting fails. Preset
+list updates use backup files and a recovery marker; an interrupted update is
+rolled back at startup. Existing preset files are not removed during recovery.
+Incoming data and outgoing commands are bounded; overflow or a 10-second
+multi-block acknowledgment timeout disconnects the Spark peer to resynchronize.
+These limits and timeout require validation with real devices.
+
+Before deploying, verify APP connection/reconnection, presets, effects, tuner,
+looper and BLE keyboard; AMP communication over BLE and Classic Bluetooth;
+mode switching and restart; and preset storage using existing filesystem data.
+Measure free heap, largest free block, responsiveness and looper timing on the
+target. Native tests cannot establish radio interoperability or power-loss
+behavior on LittleFS.
 
 **Note:** Ignitron will work as a bluetooth keyboard in Looper mode. This could lead to your mobile OS keyboard to disappear, which can ben annoying. In order to prevent this, in the file "BleKeyboard.cpp" (part of ESP-BLE-Keyboard library) change line\
 `USAGE(1),           0x06,`\

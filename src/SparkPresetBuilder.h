@@ -10,13 +10,14 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <LittleFS.h>
 #include <algorithm>
+#include <map>
 #include <regex>
 
 #include "Config_Definitions.h"
 
 #include "SparkHelper.h"
+#include "SparkPresetStorage.h"
 #include "SparkStatus.h"
 #include "SparkTypes.h"
 
@@ -42,6 +43,7 @@ using ByteVector = vector<byte>;
 class SparkPresetBuilder {
 
 private:
+    SparkPresetStorage &storage_;
     vector<vector<string>> presetBanksNames;
     std::map<string, pair<int, int>> presetUUIDs;
     vector<Preset> hwPresets;
@@ -51,14 +53,20 @@ private:
 
     const char *presetListFileName = "/PresetList.txt";
     const char *presetListUUIDFileName = "/PresetListUUIDs.txt";
+    const char *listBackupFileName = "/.ignitron-preset-list.bak";
+    const char *uuidBackupFileName = "/.ignitron-preset-uuids.bak";
+    const char *listUpdateMarker = "/.ignitron-preset-update";
     bool deletePresetFile(int bnk, int pre);
     void updatePresetListUUID(int bnk, int pre, string uuid);
     void initializePresetListFromFS();
+    bool recoverPresetLists();
+    bool writePresetLists(const string &list, const string &uuids);
+    void removeListBackups();
 
     void buildPresetUUIDs();
 
 public:
-    SparkPresetBuilder();
+    explicit SparkPresetBuilder(SparkPresetStorage &storage);
     // string getJsonFromPreset(preset pset);
     void init();
     void initHWPresets();
@@ -74,8 +82,6 @@ public:
     pair<int, int> getBankPresetNumFromUUID(string uuid);
     const int getNumberOfBanks() const;
     Preset getPresetFromJson(char *json);
-    Preset getPresetFromJson(File file);
-    Preset getPresetFromJsonDocument(JsonDocument doc, string jsonString);
     PresetStoreResult storePreset(Preset newPreset, int bnk, int pre);
     PresetDeleteResult deletePreset(int bnk, int pre);
 

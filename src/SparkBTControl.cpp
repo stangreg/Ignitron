@@ -7,20 +7,14 @@
 
 #include "SparkBTControl.h"
 
-bool SparkBTControl::isAppConnectedSerial_ = false;
+std::atomic<bool> SparkBTControl::isAppConnectedSerial_{false};
+void (*SparkBTControl::disconnectCallback_)() = nullptr;
 
 // ClientCallbacks SparkBTControl::clientCB;
 
-SparkBTControl::SparkBTControl() {
-    // advDevCB = new AdvertisedDeviceCallbacks();
-    advDevice_ = nullptr;
-    spark_dc_ = nullptr;
-}
-
-SparkBTControl::SparkBTControl(SparkDataControl *dc) {
-    // advDevCB = new AdvertisedDeviceCallbacks();
-    advDevice_ = nullptr;
-    spark_dc_ = dc;
+SparkBTControl::SparkBTControl(void (*dataCallback)(ByteVector &), void (*disconnectCallback)())
+    : advDevice_(nullptr), dataCallback_(dataCallback) {
+    disconnectCallback_ = disconnectCallback;
 }
 
 SparkBTControl::~SparkBTControl() {
@@ -66,7 +60,7 @@ void SparkBTControl::initBLE(notify_callback notifyCallback) {
 }
 
 void SparkBTControl::setAdvertisedDevice(NimBLEAdvertisedDevice *device) {
-    advDevice_ = device;
+    *advDevice_ = *device;
 }
 
 void SparkBTControl::scanEndedCB(NimBLEScanResults results) {
@@ -74,7 +68,7 @@ void SparkBTControl::scanEndedCB(NimBLEScanResults results) {
 }
 
 void SparkBTControl::startScan() {
-    spark_dc_->resetStatus();
+    scanRestartPending_ = false;
     NimBLEDevice::getScan()->start(kScanTime, scanEndedCB);
     Serial.println("Scan initiated");
 }
@@ -128,6 +122,7 @@ bool SparkBTControl::connectToServer() {
         if (!client_->connect(advDevice_)) {
             /** Created a client but failed to connect, don't need to keep it as it has no data */
             NimBLEDevice::deleteClient(client_);
+            client_ = nullptr;
             Serial.println("Failed to connect, deleted client");
             isAmpConnected_ = false;
             return false;
@@ -230,6 +225,9 @@ bool SparkBTControl::writeBLE(ByteVector &cmd, bool withDelay, bool response) {
                         send_cmd.assign(cmd.begin(), cmd.begin() + cut_point);
                         cmd.assign(cmd.begin() + cut_point, cmd.end());
                         return_value = characteristic->writeValue(send_cmd.data(), send_cmd.size(), response);
+                        if (!return_value) {
+                            break;
+                        }
                     }
                 }
                 if (return_value) {
@@ -383,7 +381,7 @@ void SparkBTControl::onWrite(NimBLECharacteristic *pCharacteristic) {
         }
     }
     // Add message to Queue for processing
-    spark_dc_->queueMessage(byteVector);
+    dataCallback_(byteVector);
 }
 
 void SparkBTControl::onSubscribe(NimBLECharacteristic *pCharacteristic,
@@ -452,13 +450,14 @@ void SparkBTControl::onConnect(NimBLEServer *pServer_,
 // APP mode
 void SparkBTControl::onConnect(NimBLEClient *pClient_) {
     NimBLEClientCallbacks::onConnect(pClient_);
-    spark_dc_->getAmpName();
+    ampNameRequestPending_ = true;
 }
 
 // AMP mode when App is disconnected
 void SparkBTControl::onDisconnect(NimBLEServer *pServer_) {
     Serial.println("Client disconnected");
     isAppConnectedBLE_ = false;
+    disconnectCallback_();
     notificationCount = 0;
     Serial.println("Start advertising");
     NimBLEDevice::startAdvertising();
@@ -468,9 +467,8 @@ void SparkBTControl::onDisconnect(NimBLEServer *pServer_) {
 void SparkBTControl::onDisconnect(NimBLEClient *pClient_) {
     isAmpConnected_ = false;
     isConnectionFound_ = false;
-    if (!(NimBLEDevice::getScan()->isScanning())) {
-        startScan();
-    }
+    ampNameRequestPending_ = false;
+    scanRestartPending_ = true;
     NimBLEClientCallbacks::onDisconnect(pClient_);
 }
 
@@ -491,6 +489,7 @@ void SparkBTControl::serialCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t
     if (event == ESP_SPP_CLOSE_EVT) {
         Serial.println("Client disconnected");
         isAppConnectedSerial_ = false;
+        disconnectCallback_();
     }
 }
 
@@ -513,6 +512,31 @@ void SparkBTControl::stopBTSerial() {
     delete btSerial;
     btSerial = nullptr;
     Serial.println("BT Serial stopped");
+}
+
+bool SparkBTControl::hasSparkPeer() const {
+    return isAmpConnected_ || isAppConnectedBLE_ || isAppConnectedSerial_ ||
+           (client_ && client_->isConnected()) ||
+           (server_ && server_->getConnectedCount() > 0) ||
+           (btSerial && btSerial->hasClient());
+}
+
+void SparkBTControl::disconnectSparkPeer() {
+    if (client_ && client_->isConnected()) {
+        const int result = client_->disconnect();
+        if (result != 0) {
+            Serial.printf("Failed to disconnect Spark amp: %d\n", result);
+        }
+    }
+    if (server_ && server_->getConnectedCount() > 0) {
+        const int result = server_->disconnect(server_->getPeerInfo(0).getConnHandle());
+        if (result != 0) {
+            Serial.printf("Failed to disconnect Spark app: %d\n", result);
+        }
+    }
+    if (btSerial && btSerial->hasClient() && !btSerial->disconnect()) {
+        Serial.println("Failed to disconnect Bluetooth Serial client");
+    }
 }
 
 void SparkBTControl::stopBLEServer() {

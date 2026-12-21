@@ -1,6 +1,7 @@
 #define CONFIG_LITTLEFS_SPIFFS_COMPAT
 
 #include <Arduino.h>
+#include <LittleFS.h>
 #include <NimBLEDevice.h> // github NimBLE
 #include <SPI.h>
 #include <Wire.h>
@@ -30,6 +31,7 @@ int initialRequestInterval = 3000;
 
 // Check for initial boot
 bool isInitBoot;
+bool filesystemReady = false;
 OperationMode operationMode = SPARK_MODE_APP;
 
 /////////////////////////////////////////////////////////
@@ -45,10 +47,11 @@ void setup() {
         ;
 
     Serial.println("Initializing");
-    if (!LittleFS.begin(true)) {
+    if (!LittleFS.begin(false)) {
         Serial.println("LittleFS Mount failed");
         return;
     }
+    filesystemReady = true;
     // spark_dc = new SparkDataControl();
     spark_bh.setDataControl(&spark_dc);
     operationMode = spark_bh.checkBootOperationMode();
@@ -71,7 +74,6 @@ void setup() {
     }
 
     sparkDisplay.setDataControl(&spark_dc);
-    spark_dc.setDisplayControl(&sparkDisplay);
     sparkDisplay.init(operationMode);
     // Assigning data control to buttons;
     spark_bh.setDataControl(&spark_dc);
@@ -82,10 +84,16 @@ void setup() {
 }
 
 void loop() {
+    if (!filesystemReady) {
+        delay(1000);
+        return;
+    }
 
+    spark_dc.updateLooper();
     // Methods to call only in APP mode
     if (operationMode == SPARK_MODE_APP) {
         while (!(spark_dc.checkBLEConnection())) {
+            spark_dc.updateLooper();
             sparkDisplay.update(spark_dc.isInitBoot());
             spark_led.updateLEDs();
             spark_bh.readButtons();

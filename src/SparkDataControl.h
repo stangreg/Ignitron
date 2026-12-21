@@ -10,17 +10,19 @@
 
 #include "CircularBuffer.h"
 #include "Config_Definitions.h"
+#include "SparkCommandQueue.h"
+#include "SparkInputQueue.h"
 #include "SparkBLEKeyboard.h"
 #include "SparkBTControl.h"
 #include "SparkKeyboardControl.h"
 #include "SparkLooperControl.h"
 
 #include <Arduino.h>
-#include <queue>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <stdexcept>
 #include <vector>
 
-#include "SparkDisplayControl.h"
 #include "SparkMessage.h"
 #include "SparkPresetBuilder.h"
 #include "SparkPresetControl.h"
@@ -32,8 +34,6 @@ using namespace std;
 using ByteVector = vector<byte>;
 
 class SparkBTControl;
-class SparkDisplayControl;
-
 class SparkDataControl {
 public:
     SparkDataControl();
@@ -41,7 +41,6 @@ public:
 
     OperationMode init(OperationMode opMode);
     void resetStatus();
-    void setDisplayControl(SparkDisplayControl *display);
     bool checkBLEConnection();
     static bool isAmpConnected();
     static bool isAppConnected(); // true if ESP in AMP mode and client is connected
@@ -53,11 +52,13 @@ public:
                                         uint8_t *pData, size_t length, bool isNotify);
 
     static void queueMessage(ByteVector &blk);
+    static void queueDisconnect();
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)
     static void processSparkData(ByteVector &blk);
 
     // Check if a preset has been updated (via ack or from Spark)
     void checkForUpdates();
+    void updateLooper();
 
     static bool getAmpName();
     static bool getCurrentPresetNum();
@@ -170,7 +171,6 @@ private:
     static SparkStreamReader sparkSsr;
     static SparkStatus &statusObject;
     static SparkMessage sparkMsg;
-    static SparkDisplayControl *sparkDisplay;
     static SparkKeyboardControl *keyboardControl;
     static SparkLooperControl looperControl_;
 
@@ -224,11 +224,14 @@ private:
     static byte specialMsgNum;
 
     static byte nextMessageNum;
-    static queue<ByteVector> msgQueue;
-    static deque<CmdData> currentCommand;
+    static SparkInputQueue msgQueue;
+    static SemaphoreHandle_t msgQueueMutex;
+    bool recoveringInputOverflow_ = false;
+    static SparkCommandQueue commandQueue;
     static deque<AckData> pendingLooperAcks;
 
     static bool sendMessageToBT(ByteVector &msg);
+    bool serviceIncoming();
     static bool triggerCommand(vector<CmdData> &msg);
     static bool sendNextRequest();
 
@@ -237,7 +240,7 @@ private:
     static void readPresetChecksums();
 
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)
-    static void handleSendingAck(const ByteVector &blk);
+    static void handleSendingAck(const tuple<bool, byte, byte> &ack);
     static void handleAmpModeRequest();
     static void handleAppModeResponse();
     static void handleIncomingAck();
@@ -247,7 +250,6 @@ private:
     void readBTModeFromFile();
 
     static bool updateLooperSettings();
-    static void startLooperTimer(void *args);
     static void updateLooperCommand(byte lastCommand);
 };
 

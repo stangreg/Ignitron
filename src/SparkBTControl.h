@@ -13,17 +13,15 @@
 #include <Arduino.h>
 #include <BluetoothSerial.h>
 #include <NimBLEDevice.h>
+#include <atomic>
 #include <string>
 #include <vector>
-
-#include "SparkDataControl.h"
 
 using namespace std;
 
 // Service and characteristics UUIDs of Spark Amp
 
 using ByteVector = vector<byte>;
-class SparkDataControl;
 
 // Forward declaration of Callbacks classes, does nothing special, only default actions
 // class ClientCallbacks: public NimBLEClientCallbacks {};
@@ -33,8 +31,7 @@ class SparkBTControl : public NimBLEAdvertisedDeviceCallbacks,
                        NimBLEServerCallbacks,
                        NimBLEClientCallbacks {
 public:
-    SparkBTControl();
-    SparkBTControl(SparkDataControl *dc);
+    SparkBTControl(void (*dataCallback)(ByteVector &), void (*disconnectCallback)());
     virtual ~SparkBTControl();
 
     /**
@@ -71,6 +68,10 @@ public:
     const bool isAppConnected() const {
         return isAppConnectedBLE_ || isAppConnectedSerial_;
     }
+    bool takeAmpNameRequest() { return ampNameRequestPending_.exchange(false); }
+    bool takeScanRestartRequest() { return scanRestartPending_.exchange(false); }
+    bool hasSparkPeer() const;
+    void disconnectSparkPeer();
     /**
      * @brief  Initiates connection to the Spark Amp
      *
@@ -192,11 +193,13 @@ private:
     const string btNameBle = "Spark 40 BLE";      // Spark 40 BLE
     const string btNameSerial = "Spark 40 Audio"; // Spark 40 Audio
 
-    bool isAmpConnected_ = false;
-    bool isConnectionFound_ = false;
+    std::atomic<bool> isAmpConnected_{false};
+    std::atomic<bool> isConnectionFound_{false};
     // isClientConnected will be set when a client is connected to ESP in AMP mode
-    bool isAppConnectedBLE_ = false;
-    static bool isAppConnectedSerial_;
+    std::atomic<bool> isAppConnectedBLE_{false};
+    static std::atomic<bool> isAppConnectedSerial_;
+    std::atomic<bool> ampNameRequestPending_{false};
+    std::atomic<bool> scanRestartPending_{false};
     notify_callback notifyCB_;
 
     const uint32_t kScanTime = 0; /** 0 = scan forever */
@@ -216,7 +219,8 @@ private:
     NimBLECharacteristic *sparkNotificationCharacteristic_ = nullptr;
     NimBLEAdvertising *advertising_ = nullptr;
 
-    SparkDataControl *spark_dc_;
+    void (*dataCallback_)(ByteVector &);
+    static void (*disconnectCallback_)();
     void onWrite(NimBLECharacteristic *characteristic);
     void onSubscribe(NimBLECharacteristic *characteristic,
                      ble_gap_conn_desc *desc, uint16_t subValue);

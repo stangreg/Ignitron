@@ -6,12 +6,15 @@
  */
 
 #include "SparkPresetBuilder.h"
+#include "SparkPresetJson.h"
+#include <sstream>
 
 void SparkPresetBuilder::updatePresetListUUID(int bnk, int pre, string uuid) {
     presetUUIDs[uuid] = make_pair(bnk, pre);
 }
 
-SparkPresetBuilder::SparkPresetBuilder() : presetBanksNames{} {
+SparkPresetBuilder::SparkPresetBuilder(SparkPresetStorage &storage)
+    : storage_(storage), presetBanksNames{} {
 }
 
 void SparkPresetBuilder::init() {
@@ -20,6 +23,10 @@ void SparkPresetBuilder::init() {
     //  Creating vector of presets
     Serial.println("Initializing PresetBuilder");
     resetHWPresets();
+    if (!recoverPresetLists()) {
+        Serial.println("Cannot initialize presets until list recovery succeeds.");
+        return;
+    }
     initializePresetListFromFS();
 }
 
@@ -31,94 +38,79 @@ Preset SparkPresetBuilder::getPresetFromJson(char *json) {
 
     if (err) {
         Serial.print(F("deserializeJson() failed with code "));
-        Serial.println(err.f_str());
+        Serial.println(err.c_str());
+        return {};
     }
-    return getPresetFromJsonDocument(jsonPreset, jsonString);
+    return SparkPresetJson::decode(jsonPreset, jsonString);
 }
 
-Preset SparkPresetBuilder::getPresetFromJson(File file) {
-
-    JsonDocument jsonPreset;
-    DeserializationError err = deserializeJson(jsonPreset, file);
-
-    if (err) {
-        Serial.print(F("deserializeJson() failed with code "));
-        Serial.println(err.f_str());
+void SparkPresetBuilder::removeListBackups() {
+    if (storage_.exists(listBackupFileName) && !storage_.remove(listBackupFileName)) {
+        Serial.println("Could not remove preset list backup.");
     }
-    string jsonString;
-    serializeJson(jsonPreset, jsonString);
-    return getPresetFromJsonDocument(jsonPreset, jsonString);
+    if (storage_.exists(uuidBackupFileName) && !storage_.remove(uuidBackupFileName)) {
+        Serial.println("Could not remove preset UUID backup.");
+    }
 }
 
-Preset SparkPresetBuilder::getPresetFromJsonDocument(JsonDocument jsonPreset, string jsonString) {
-    Preset resultPreset;
+bool SparkPresetBuilder::recoverPresetLists() {
+    if (!storage_.exists(listUpdateMarker)) {
+        return true;
+    }
+    string list;
+    string uuids;
+    if (!storage_.read(listBackupFileName, list) || !storage_.read(uuidBackupFileName, uuids)) {
+        Serial.println("Preset list recovery backups are missing or unreadable.");
+        return false;
+    }
+    if (!storage_.write(presetListFileName, list) ||
+        !storage_.write(presetListUUIDFileName, uuids)) {
+        Serial.println("Failed to restore preset list backups.");
+        return false;
+    }
+    if (!storage_.remove(listUpdateMarker)) {
+        Serial.println("Failed to clear preset list recovery marker.");
+        return false;
+    }
+    removeListBackups();
+    Serial.println("Recovered interrupted preset list update.");
+    return true;
+}
 
-    DEBUG_PRINTF("JSON STRING: %s\n", jsonString.c_str());
-
-    // Preset number is not used currently
-    resultPreset.presetNumber = jsonPreset["PresetNumber"].as<int>();
-    // resultPreset.presetNumber = stoi(presetNumber, 0, 16);
-    //  myObject.hasOwnProperty(key) checks if the object contains an entry for key
-    //  preset UUID
-    string presetUUID = jsonPreset["UUID"].as<string>();
-    resultPreset.uuid = presetUUID;
-
-    // preset NAME
-    string presetName = jsonPreset["Name"].as<string>();
-    resultPreset.name = presetName;
-
-    // preset VERSION
-    string presetVersion = jsonPreset["Version"].as<string>();
-    resultPreset.version = presetVersion;
-
-    // preset Description
-    string presetDescription = jsonPreset["Description"].as<string>();
-    resultPreset.description = presetDescription;
-
-    // preset Icon
-    string presetIcon = jsonPreset["Icon"].as<string>();
-    resultPreset.icon = presetIcon;
-
-    // preset BPM
-    float presetBpm = jsonPreset["BPM"].as<float>();
-    resultPreset.bpm = presetBpm;
-
-    // all pedals
-    JsonArray pedalArray = jsonPreset["Pedals"];
-    for (JsonObject currentJsonPedal : pedalArray) {
-        Pedal currentPedal;
-        currentPedal.name = currentJsonPedal["Name"].as<string>();
-        currentPedal.isOn = currentJsonPedal["IsOn"].as<bool>();
-
-        JsonArray pedalParamArray = currentJsonPedal["Parameters"];
-        int i = 0;
-        for (float currentJsonPedalParam : pedalParamArray) {
-            Parameter currentParam;
-            currentParam.number = i;
-            currentParam.special = 0x91;
-            currentParam.value = currentJsonPedalParam;
-            currentPedal.parameters.push_back(currentParam);
-            i++;
+bool SparkPresetBuilder::writePresetLists(const string &list, const string &uuids) {
+    if (!recoverPresetLists()) {
+        return false;
+    }
+    string oldList;
+    string oldUuids;
+    if (!storage_.read(presetListFileName, oldList) ||
+        !storage_.read(presetListUUIDFileName, oldUuids)) {
+        Serial.println("Could not read preset lists before updating.");
+        return false;
+    }
+    if (!storage_.write(listBackupFileName, oldList) ||
+        !storage_.write(uuidBackupFileName, oldUuids) ||
+        !storage_.write(listUpdateMarker, "1")) {
+        Serial.println("Could not prepare preset list update.");
+        return false;
+    }
+    if (!storage_.write(presetListFileName, list) ||
+        !storage_.write(presetListUUIDFileName, uuids)) {
+        Serial.println("Preset list update failed; restoring backups.");
+        if (!recoverPresetLists()) {
+            Serial.println("Preset list recovery remains pending.");
         }
-        resultPreset.pedals.push_back(currentPedal);
+        return false;
     }
-    // preset checksum
-    string presetChecksum = jsonPreset["Checksum"].as<string>();
-    if (presetChecksum == "null") {
-        Serial.println("Checksum not found, trying legacy format.");
-        presetChecksum = jsonPreset["Filler"].as<string>();
+    if (!storage_.remove(listUpdateMarker)) {
+        Serial.println("Could not commit preset list update; restoring backups.");
+        if (!recoverPresetLists()) {
+            Serial.println("Preset list recovery remains pending.");
+        }
+        return false;
     }
-    if (presetChecksum == "null") {
-        resultPreset = {};
-        return resultPreset;
-    }
-    resultPreset.checksum = stoi(presetChecksum, 0, 16);
-
-    resultPreset.isEmpty = false;
-    resultPreset.json = jsonString;
-    // DEBUG_PRINTLN("JSON:");
-    // DEBUG_PRINTLN(resultPreset.json.c_str());
-    return resultPreset;
+    removeListBackups();
+    return true;
 }
 
 // string SparkPresetBuilder::getJsonFromPreset(preset pset){};
@@ -132,30 +124,16 @@ void SparkPresetBuilder::initializePresetListFromFS() {
     vector<string> tmpVector;
     bool createUUIDFile = false;
     DEBUG_PRINTLN("Trying to read preset list file");
-    File file = LittleFS.open(presetListUUIDFileName);
-
-    if (!file) {
+    string fileContent;
+    if (!storage_.read(presetListUUIDFileName, fileContent)) {
         Serial.println("ERROR while trying to open presets list file");
         createUUIDFile = true;
-    }
-
-    if (createUUIDFile) {
-        file = LittleFS.open(presetListFileName);
-    }
-    string fileContent;
-    if (file) {
-        size_t size = file.size();
-        if (size > 0) {
-            fileContent.reserve(size); // avoid repeated reallocations
-            std::unique_ptr<char[]> buf(new char[size + 1]);
-            file.readBytes(buf.get(), size);
-            buf[size] = '\0';
-            fileContent.assign(buf.get(), size);
-            DEBUG_PRINTF("File read: %s\n", fileContent.c_str());
+        if (!storage_.read(presetListFileName, fileContent)) {
+            Serial.println("ERROR while trying to open fallback preset list.");
+            return;
         }
     }
     stringstream fileStream(fileContent);
-    file.close();
 
     string line;
     int bank = 1;
@@ -218,28 +196,41 @@ void SparkPresetBuilder::initHWPresets() {
 void SparkPresetBuilder::buildPresetUUIDs() {
 
     Serial.print("Building UUID file from scratch...");
-    File presetUUIDFile = LittleFS.open(presetListUUIDFileName, FILE_WRITE);
-    if (!presetUUIDFile) {
-        Serial.println("ERROR: Could not open preset UUID file");
+    string list;
+    if (!storage_.read(presetListFileName, list)) {
+        Serial.println("ERROR: Could not read preset list.");
+        return;
     }
-
-    for (int bnk = 1; bnk <= getNumberOfBanks(); bnk++) {
-        for (int pre = 1; pre <= PRESETS_PER_BANK; pre++) {
-            Preset tmpPreset = getPreset(bnk, pre);
-            string uuid = tmpPreset.uuid;
-            string presetName = presetBanksNames[bnk - 1][pre - 1];
-            string printLine = presetName + " " + uuid + "\n";
-            presetUUIDFile.print(printLine.c_str());
-            presetUUIDs[uuid] = make_pair(bnk, pre);
+    string contents;
+    stringstream stream(list);
+    string line;
+    int index = 0;
+    while (getline(stream, line)) {
+        if (line.rfind("-", 0) == 0 || line.empty()) continue;
+        string presetName;
+        stringstream(line) >> presetName;
+        if (!presetName.empty()) {
+            Preset preset = readPresetFromFile(presetName);
+            contents += presetName + " " + preset.uuid + "\n";
+            presetUUIDs[preset.uuid] = make_pair(index / PRESETS_PER_BANK + 1,
+                                                  index % PRESETS_PER_BANK + 1);
+            ++index;
         }
     }
-    presetUUIDFile.close();
-    Serial.println("done.");
+    if (storage_.write(presetListUUIDFileName, contents)) {
+        Serial.println("done.");
+    } else {
+        Serial.println("ERROR: Could not write preset UUID file.");
+    }
 }
 
 Preset SparkPresetBuilder::getPreset(int bank, int pre) {
     DEBUG_PRINTF("Getting preset number %d - %02d\n", bank, pre);
     Preset retPreset;
+    if (pre < 1 || bank < 0) {
+        Serial.println("Requested preset out of bounds.");
+        return retPreset;
+    }
     // HW preset
     if (bank == 0) {
         if (pre > hwPresets.size()) {
@@ -285,6 +276,13 @@ const int SparkPresetBuilder::getNumberOfBanks() const {
 }
 
 PresetStoreResult SparkPresetBuilder::storePreset(Preset newPreset, int bnk, int pre) {
+    if (!recoverPresetLists()) {
+        return STORE_PRESET_UNKNOWN_ERROR;
+    }
+    if (bnk < 1 || pre < 1 || pre > PRESETS_PER_BANK) {
+        Serial.println("Invalid preset insertion position.");
+        return STORE_PRESET_UNKNOWN_ERROR;
+    }
     string presetNamePrefix = newPreset.name;
     string presetUUID = newPreset.uuid;
     if (presetNamePrefix == "null" || presetNamePrefix.empty()) {
@@ -292,6 +290,9 @@ PresetStoreResult SparkPresetBuilder::storePreset(Preset newPreset, int bnk, int
     }
 
     string presetFileName = processFilename(presetNamePrefix, newPreset);
+    if (presetFileName.empty()) {
+        return STORE_PRESET_ERROR_OPEN;
+    }
 
     // Then insert the preset into the right position
     string filestrPreset = "";
@@ -300,69 +301,38 @@ PresetStoreResult SparkPresetBuilder::storePreset(Preset newPreset, int bnk, int
     int lineCount = 1;
     int insertPosition = 4 * (bnk - 1) + pre;
 
-    File presetListFile;
-    File presetUUIDListFile;
-    presetUUIDListFile = LittleFS.open(presetListUUIDFileName);
-    if (!presetUUIDListFile) {
+    string fileContent;
+    if (!storage_.read(presetListUUIDFileName, fileContent)) {
         Serial.println("ERROR while trying to open presets list file");
         return STORE_PRESET_ERROR_OPEN;
-    }
-
-    string fileContent;
-    if (presetUUIDListFile) {
-        size_t size = presetUUIDListFile.size();
-        if (size > 0) {
-            fileContent.reserve(size);
-            std::unique_ptr<char[]> buf(new char[size + 1]);
-            presetUUIDListFile.readBytes(buf.get(), size);
-            buf[size] = '\0';
-            fileContent.assign(buf.get(), size);
-        }
     }
 
     stringstream stream(fileContent);
     string line;
 
     while (getline(stream, line)) {
+        if (line.rfind("-", 0) == 0 || line.empty()) {
+            continue;
+        }
         string preset;
         string uuid;
         stringstream(line) >> preset >> uuid;
-        if (lineCount != insertPosition) {
-            // Lines starting with '-' and empty lines
-            // are ignored and can be used for comments in the file
-            if (line.rfind("-", 0) != 0 && !line.empty()) {
-                if (((lineCount - 1) % 4) == 0) {
-                    // New bank separator addd to file for better readability
-                    char bankString[20] = "";
-                    int size = sizeof bankString;
-                    snprintf(bankString, size, "%d ", ((lineCount - 1) / 4) + 1);
-                    filestrPreset += "-- Bank ";
-                    filestrPreset += bankString;
-                    filestrPreset += "\n";
-                }
-                lineCount++;
-                filestrPreset += preset + "\n";
-                filestrPresetUUID += preset + " " + uuid + "\n";
-            }
-        } else {
+        if (lineCount == insertPosition) {
             filestrPreset += presetFileName + "\n";
             filestrPresetUUID += presetFileName + " " + presetUUID + "\n";
-            // Adding old line so it is not lost.
-            filestrPreset += preset + "\n";
-            filestrPresetUUID += preset + " " + uuid + "\n";
-            lineCount++;
         }
+        filestrPreset += preset + "\n";
+        filestrPresetUUID += preset + " " + uuid + "\n";
+        lineCount++;
     }
-    presetListFile = LittleFS.open(presetListFileName, FILE_WRITE);
-    presetUUIDListFile = LittleFS.open(presetListUUIDFileName, FILE_WRITE);
-    if (!presetListFile || !presetUUIDListFile) {
-        Serial.println("ERROR while trying to open presets list files for writing.");
-        return STORE_PRESET_ERROR_OPEN;
+    if (insertPosition == lineCount) {
+        filestrPreset += presetFileName + "\n";
+        filestrPresetUUID += presetFileName + " " + presetUUID + "\n";
+    } else if (insertPosition > lineCount) {
+        Serial.println("Preset insertion position is beyond the end of the list.");
+        return STORE_PRESET_UNKNOWN_ERROR;
     }
-    bool success = presetListFile.print(filestrPreset.c_str()) && presetUUIDListFile.print(filestrPresetUUID.c_str());
-    presetListFile.close();
-    presetUUIDListFile.close();
-    if (success) {
+    if (writePresetLists(filestrPreset, filestrPresetUUID)) {
         Serial.printf("Successfully stored new preset to %d-%d\n", bnk, pre);
         initializePresetListFromFS();
         return STORE_PRESET_OK;
@@ -371,36 +341,26 @@ PresetStoreResult SparkPresetBuilder::storePreset(Preset newPreset, int bnk, int
 }
 
 PresetDeleteResult SparkPresetBuilder::deletePreset(int bnk, int pre) {
+    if (!recoverPresetLists()) {
+        return DELETE_PRESET_UNKNOWN_ERROR;
+    }
+    if (bnk < 1 || pre < 1 || pre > PRESETS_PER_BANK) {
+        Serial.println("Invalid preset deletion position.");
+        return DELETE_PRESET_UNKNOWN_ERROR;
+    }
 
     // Remove the preset
     string filestrPreset = "";
     string filestrPresetUUID = "";
-    File presetListFile;
-    File presetListUUIDFile;
-
     string presetFileToDelete = "";
     int lineCount = 1;
     int presetCount = 1;
     int deletePosition = 4 * (bnk - 1) + pre;
-    presetListUUIDFile = LittleFS.open(presetListUUIDFileName);
-    if (!presetListUUIDFile) {
+    string fileContent;
+    if (!storage_.read(presetListUUIDFileName, fileContent)) {
         Serial.println("ERROR while trying to open presets list file");
         return DELETE_PRESET_ERROR_OPEN;
     }
-
-    // Read file content into stream
-    string fileContent;
-    if (presetListUUIDFile) {
-        size_t size = presetListUUIDFile.size();
-        if (size > 0) {
-            fileContent.reserve(size);
-            std::unique_ptr<char[]> buf(new char[size + 1]);
-            presetListUUIDFile.readBytes(buf.get(), size);
-            buf[size] = '\0';
-            fileContent.assign(buf.get(), size);
-        }
-    }
-    presetListUUIDFile.close();
     stringstream stream(fileContent);
     string line;
 
@@ -408,10 +368,10 @@ PresetDeleteResult SparkPresetBuilder::deletePreset(int bnk, int pre) {
     string preset;
     string uuid;
     while (getline(stream, line)) {
+        if (line.rfind("-", 0) == 0 || line.empty()) {
+            continue;
+        }
         if (lineCount != deletePosition) {
-            // Lines starting with '-' and empty lines
-            // are ignored and can be used for comments in the file
-            if (line.rfind("-", 0) != 0 && !line.empty()) {
                 stringstream(line) >> preset >> uuid;
                 if (((lineCount - 1) % 4) == 0) {
                     // New bank separator added to file for better readability
@@ -426,29 +386,34 @@ PresetDeleteResult SparkPresetBuilder::deletePreset(int bnk, int pre) {
                 filestrPresetUUID += preset + " " + uuid + "\n";
                 lineCount++;
                 presetCount++;
-            }
         } else {
             // Just increase the line counter, so deleted line
             // does not get into new content.
             // presetCounter not increased to count presets properly
             stringstream(line) >> preset >> uuid;
-            presetFileToDelete = "/" + preset;
+            presetFileToDelete = !preset.empty() && preset[0] == '/' ? preset : "/" + preset;
             lineCount++;
         }
     }
-    presetListFile = LittleFS.open(presetListFileName, FILE_WRITE);
-    presetListUUIDFile = LittleFS.open(presetListUUIDFileName, FILE_WRITE);
-    if (!presetListFile || !presetListUUIDFile) {
-        Serial.println("ERROR opening preset files for writing.");
-        return DELETE_PRESET_ERROR_OPEN;
+    if (presetFileToDelete.empty()) {
+        Serial.println("Preset to delete was not found in the list.");
+        return DELETE_PRESET_FILE_NOT_EXIST;
     }
-    bool success = presetListFile.print(filestrPreset.c_str()) && presetListUUIDFile.print(filestrPresetUUID.c_str());
-    presetListFile.close();
-    presetListUUIDFile.close();
-    if (success) {
+    if (writePresetLists(filestrPreset, filestrPresetUUID)) {
         initializePresetListFromFS();
 
-        if (LittleFS.remove(presetFileToDelete.c_str())) {
+        stringstream remaining(filestrPresetUUID);
+        string remainingLine;
+        while (getline(remaining, remainingLine)) {
+            string referenced;
+            stringstream(remainingLine) >> referenced;
+            if (!referenced.empty() && referenced[0] != '/') referenced = "/" + referenced;
+            if (referenced == presetFileToDelete) {
+                Serial.println("Preset file is still referenced; keeping it.");
+                return DELETE_PRESET_OK;
+            }
+        }
+        if (storage_.remove(presetFileToDelete)) {
             return DELETE_PRESET_OK;
         } else {
             return DELETE_PRESET_FILE_NOT_EXIST;
@@ -487,55 +452,39 @@ string SparkPresetBuilder::processFilename(string filename, const Preset &preset
     const int nameLength = filename.length();
     filename.resize(min(24, nameLength));
 
-    string presetFileName = filename + ".json";
-    int counter = 0;
-
-    presetFileName = "/" + presetFileName;
+    string presetFileName = "/" + filename + ".json";
+    unsigned int counter = 0;
     Serial.printf("Store preset with filename %s\n", presetFileName.c_str());
-    File presetFile = LittleFS.open(presetFileName.c_str());
-
     if (!overwrite) {
-        while (presetFile && presetFile.size() != 0) {
+        while (storage_.exists(presetFileName)) {
             counter++;
             Serial.printf("ERROR: File '%s' already exists! Saving as copy.\n", presetFileName.c_str());
-            char counterStr[2];
-            int size = sizeof counterStr;
-            snprintf(counterStr, size, "%d", counter);
-            presetFileName = filename + counterStr + ".json";
-            presetFile.close();
-            presetFile = LittleFS.open(presetFileName.c_str());
+            presetFileName = "/" + filename + to_string(counter) + ".json";
         }
     }
-    presetFile.close();
-    presetFile = LittleFS.open(presetFileName.c_str(), FILE_WRITE);
-    // Store the json string to a new file
-    presetFile.print(preset.json.c_str());
-    presetFile.close();
-    presetFile = LittleFS.open(presetFileName.c_str());
-    presetFile.close();
+    if (!storage_.write(presetFileName, preset.json)) {
+        Serial.printf("Failed to save preset to %s.\n", presetFileName.c_str());
+        return "";
+    }
     return presetFileName;
 }
 
 Preset SparkPresetBuilder::readPresetFromFile(string fname) {
-
-    Preset retPreset;
     string presetJsonString;
-
-    string fullFilename = "/" + fname;
-    // DEBUG_PRINTF("Trying to read preset %s ...", fullFilename.c_str());
-    File file = LittleFS.open(fullFilename.c_str());
-    if (file) {
-        retPreset = getPresetFromJson(file);
-        file.close();
-
-        DEBUG_PRINTLN("done.");
-        DEBUG_PRINTF("Preset read: %s\n", retPreset.json.c_str());
-        return retPreset;
-    } else {
+    string fullFilename = !fname.empty() && fname[0] == '/' ? fname : "/" + fname;
+    if (!storage_.read(fullFilename, presetJsonString)) {
         Serial.printf("Error while opening file %s, returning empty preset.\n", fullFilename.c_str());
-        file.close();
-        return retPreset;
+        return {};
     }
+    JsonDocument jsonPreset;
+    DeserializationError err = deserializeJson(jsonPreset, presetJsonString);
+    if (err) {
+        Serial.printf("Invalid preset JSON in %s: %s\n", fullFilename.c_str(), err.c_str());
+        return {};
+    }
+    string normalizedJson;
+    serializeJson(jsonPreset, normalizedJson);
+    return SparkPresetJson::decode(jsonPreset, normalizedJson);
 }
 
 void SparkPresetBuilder::resetHWPresets() {

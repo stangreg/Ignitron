@@ -40,6 +40,7 @@ enum MessageType {
 
 class SparkStatus {
 public:
+    SparkStatus();
     static SparkStatus &getInstance();
     ~SparkStatus();
 
@@ -136,19 +137,17 @@ public:
     void resetStatus();
 
 private:
-    SparkStatus();
-
     LooperSetting looperSetting_;
     boolean isLooperSettingUpdated_ = false;
 
-    byte lastLooperCommand_;
-    int numberOfLoops_;
+    byte lastLooperCommand_ = 0;
+    int numberOfLoops_ = 0;
 
     string ampName_ = "";
-    float measure_;
+    float measure_ = 0;
 
-    byte note_;
-    float noteOffset_;
+    byte note_ = 0;
+    float noteOffset_ = 0;
     string notes[12] = {"C ", "C#", "D ", "D#", "E ", "F ", "F#", "G ", "G#", "A ", "A#", "B "};
 
     // In case a preset was received from Spark, it is saved here. Can then be read by main program

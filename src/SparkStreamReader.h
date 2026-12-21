@@ -24,7 +24,8 @@ using ByteVector = vector<byte>;
 enum MessageProcessStatus {
     MSG_PROCESS_RES_COMPLETE,
     MSG_PROCESS_RES_INCOMPLETE,
-    MSG_PROCESS_RES_REQUEST
+    MSG_PROCESS_RES_REQUEST,
+    MSG_PROCESS_RES_INVALID
 };
 
 class SparkStreamReader {
@@ -33,7 +34,7 @@ class SparkStreamReader {
 
 private:
     StringBuilder sb;
-    SparkStatus &statusObject = SparkStatus::getInstance();
+    SparkStatus &statusObject;
     // Vector containing struct of cmd, sub_cmd, and payload
     vector<CmdData> message = {};
     // Unstructured input data, needs to go through structureData first
@@ -42,6 +43,7 @@ private:
     // payload of a CmdData object to be interpreted. msgPos is pointing at the next byte to read
     ByteVector msgData;
     int msgPos;
+    bool parseError_ = false;
     // indicator if a block received is the last one
     bool msgLastBlock = false;
     vector<ByteVector> response;
@@ -93,7 +95,7 @@ private:
     boolean isValidBlockWithoutHeader(const ByteVector &blk);
 
 public:
-    SparkStreamReader();
+    explicit SparkStreamReader(SparkStatus &status = SparkStatus::getInstance());
 
     // setting the messag so it can be structured and interpreted
     void setMessage(const vector<ByteVector> &msg_);

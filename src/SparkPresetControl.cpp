@@ -1,6 +1,7 @@
 #include "SparkPresetControl.h"
+#include "SparkDataControl.h"
 
-SparkPresetControl::SparkPresetControl() {
+SparkPresetControl::SparkPresetControl() : presetBuilder(presetStorage) {
 }
 
 SparkPresetControl::~SparkPresetControl() {
@@ -11,21 +12,13 @@ SparkPresetControl &SparkPresetControl::getInstance() {
     return INSTANCE;
 }
 
-void SparkPresetControl::init() {
+void SparkPresetControl::init(SparkDataControl &dataControl) {
 
+    sparkDC = &dataControl;
     OperationMode operationMode = sparkDC->operationMode();
     presetBuilder.init();
     if (operationMode == SPARK_MODE_APP) {
         Serial.print("Initializing APP mode");
-        xTaskCreatePinnedToCore(
-            checkForMissingPresets, // Function to implement the task
-            "HWpresets",            // Name of the task
-            10000,                  // Stack size in words
-            this,                   // Task input parameter
-            0,                      // Priority of the task
-            NULL,                   // Task handle.
-            1                       // Core where the task should run
-        );
     }
     if (operationMode == SPARK_MODE_AMP) {
         Serial.print("Initializing AMP mode");
@@ -49,38 +42,28 @@ Preset SparkPresetControl::getPreset(int bank, int pre) {
 }
 
 void SparkPresetControl::getMissingHWPresets() {
-    int currentTime = millis();
-
-    // Check for HW presets
-    if (currentTime - lastUpdateCheck > updateInterval) {
-        lastUpdateCheck = currentTime;
-        if (sparkDC->processAction()) {
-            // Only check for HW presets if current preset is known
-            if (activePreset_.isEmpty) {
-                sparkDC->getCurrentPresetFromSpark();
-                return;
-            }
-            // DEBUG_PRINTLN("Checking missing HW presets");
-            bool isAnyMissing = false;
-            int numberOfPresets = presetBuilder.numberOfHWPresets();
-            for (int num = 1; num <= numberOfPresets; num++) {
-                // DEBUG_PRINTF("Checking missing HW preset %d.\n", num);
-                bool isCurrentMissing = presetBuilder.isHWPresetMissing(num);
-                if (isCurrentMissing) {
-                    // if (presetBuilder.isHWPresetMissing(num)) {
-                    DEBUG_PRINTF("%d is missing.\n", num);
-                    sparkDC->readHWPreset(num);
-                    delay(500);
-                }
-                isAnyMissing = isAnyMissing || isCurrentMissing;
-            }
-            allHWPresetsAvailable_ = !(isAnyMissing);
-        }
+    const SparkPresetPoller::Action action = presetPoller.tick(
+        millis(), sparkDC->processAction(), !activePreset_.isEmpty,
+        presetBuilder.numberOfHWPresets(),
+        [this](int preset) { return presetBuilder.isHWPresetMissing(preset); });
+    switch (action.type) {
+    case SparkPresetPoller::REQUEST_CURRENT:
+        sparkDC->getCurrentPresetFromSpark();
+        break;
+    case SparkPresetPoller::REQUEST_HARDWARE:
+        sparkDC->readHWPreset(action.preset);
+        break;
+    case SparkPresetPoller::COMPLETE:
+        allHWPresetsAvailable_ = action.allAvailable;
+        break;
+    case SparkPresetPoller::NONE:
+        break;
     }
 }
 
 void SparkPresetControl::resetStatus() {
 
+    presetPoller.cancel();
     presetBuilder.initHWPresets();
     presetBuilder.numberOfHWBanks() = 1;
     activePresetNum_ = pendingPresetNum_ = 1;
@@ -205,15 +188,6 @@ void SparkPresetControl::updatePendingBankStatus() {
         } else if (presetEditMode_ == PRESET_EDIT_STORE) {
             resetPresetEdit(false, false);
         }
-    }
-}
-
-void SparkPresetControl::checkForMissingPresets(void *args) {
-    SparkPresetControl *presetControl = (SparkPresetControl *)args;
-    // delay(3000);
-    while (true) {
-        presetControl->getMissingHWPresets();
-        delay(1000);
     }
 }
 
@@ -520,23 +494,22 @@ bool SparkPresetControl::readLastPresetFromFile() {
 
     string fileName = lastPresetFileNamePrefix + "_" + SparkStatus::getInstance().ampSerialNumber() + ".txt";
     DEBUG_PRINTF("Reading last preset from file %s\n", fileName.c_str());
-    File file = LittleFS.open(fileName.c_str());
-    if (!file) {
+    string fileContent;
+    if (!presetStorage.read(fileName, fileContent)) {
         Serial.println("Last preset file not found.");
         return false;
     }
 
-    // Read file content into stream
-    string fileContent;
-    while (file.available()) {
-        fileContent += file.read();
-    }
     DEBUG_PRINTF("Cached preset read: %s\n", fileContent.c_str());
     stringstream fileStream(fileContent);
-    file.close();
 
+    int bank;
     int presetNum;
-    fileStream >> pendingBank_ >> presetNum;
+    if (!(fileStream >> bank >> presetNum) || bank < 0 || presetNum < 1) {
+        Serial.println("Invalid last preset file.");
+        return false;
+    }
+    pendingBank_ = bank;
     // In case there are more than (PRESETS_PER_BANK) HW Presets, we have to calculate modulo (for internal display);
     pendingPresetNum_ = ((presetNum - 1) % PRESETS_PER_BANK) + 1;
     // calculate current HW bank
@@ -556,9 +529,10 @@ bool SparkPresetControl::writeCurrentPresetToFile() {
     // Seperate cache file per amp type
     sparkPresetFileName = lastPresetFileNamePrefix + "_" + SparkStatus::getInstance().ampSerialNumber() + ".txt";
     DEBUG_PRINTF("Storing current preset in file %s\n", sparkPresetFileName.c_str());
-    File file = LittleFS.open(sparkPresetFileName.c_str(), FILE_WRITE);
-    file.print(currentPresetString.c_str());
-    file.close();
+    if (!presetStorage.write(sparkPresetFileName, currentPresetString)) {
+        Serial.println("Failed to save last preset.");
+        return false;
+    }
     return true;
 }
 

@@ -6,19 +6,21 @@
  */
 
 #include "SparkDataControl.h"
+#include "SparkModeConfig.h"
+#include <LittleFS.h>
 
 SparkBTControl *SparkDataControl::bleControl = nullptr;
 SparkStreamReader SparkDataControl::sparkSsr;
 SparkStatus &SparkDataControl::statusObject = SparkStatus::getInstance();
 SparkMessage SparkDataControl::sparkMsg;
 
-SparkDisplayControl *SparkDataControl::sparkDisplay = nullptr;
 SparkKeyboardControl *SparkDataControl::keyboardControl = nullptr;
 SparkLooperControl SparkDataControl::looperControl_;
 SparkBLEKeyboard SparkDataControl::bleKeyboard = SparkBLEKeyboard();
 
-queue<ByteVector> SparkDataControl::msgQueue;
-deque<CmdData> SparkDataControl::currentCommand;
+SparkInputQueue SparkDataControl::msgQueue;
+SemaphoreHandle_t SparkDataControl::msgQueueMutex = nullptr;
+SparkCommandQueue SparkDataControl::commandQueue;
 deque<AckData> SparkDataControl::pendingLooperAcks;
 
 byte SparkDataControl::nextMessageNum = 0x01;
@@ -55,7 +57,7 @@ byte SparkDataControl::specialMsgNum = 0xEE;
 
 SparkDataControl::SparkDataControl() {
     // init();
-    bleControl = new SparkBTControl(this);
+    bleControl = new SparkBTControl(&SparkDataControl::queueMessage, &SparkDataControl::queueDisconnect);
     keyboardControl = new SparkKeyboardControl();
     keyboardControl->init();
     tapEntries = CircularBuffer(tapEntrySize);
@@ -64,8 +66,6 @@ SparkDataControl::SparkDataControl() {
 SparkDataControl::~SparkDataControl() {
     if (bleControl)
         delete bleControl;
-    if (sparkDisplay)
-        delete sparkDisplay;
     if (keyboardControl)
         delete keyboardControl;
 }
@@ -73,10 +73,18 @@ SparkDataControl::~SparkDataControl() {
 OperationMode SparkDataControl::init(OperationMode opModeInput) {
     operationMode_ = opModeInput;
 
+    if (!msgQueueMutex) {
+        msgQueueMutex = xSemaphoreCreateMutex();
+        if (!msgQueueMutex) {
+            Serial.println("Failed to create Spark message queue mutex");
+            abort();
+        }
+    }
+
     tapEntries = CircularBuffer(tapEntrySize);
 
     readOpModeFromFile();
-    SparkPresetControl::getInstance().init();
+    SparkPresetControl::getInstance().init(*this);
 
     // Define MAC address required for keyboard
     uint8_t macKeyboard[] = {0xB4, 0xE6, 0x2D, 0xB2, 0x1B, 0x36}; //{0x36, 0x33, 0x33, 0x33, 0x33, 0x33};
@@ -94,14 +102,6 @@ OperationMode SparkDataControl::init(OperationMode opModeInput) {
         bleControl->initBLE(&bleNotificationCallback);
         DEBUG_PRINTLN("Starting regular check for empty HW presets.");
 
-        xTaskCreatePinnedToCore(
-            startLooperTimer,
-            "LooperTimer",
-            10000,
-            NULL,
-            0,
-            NULL,
-            1);
         break;
     case SPARK_MODE_AMP:
         readBTModeFromFile();
@@ -217,18 +217,15 @@ bool SparkDataControl::toggleLooperAppMode() {
     return true;
 }
 
-void SparkDataControl::setDisplayControl(SparkDisplayControl *display) {
-    sparkDisplay = display;
-}
-
 void SparkDataControl::restartESP(bool resetSparkMode) {
     // RESET Ignitron
     Serial.print("!!! Restarting !!! ");
     if (resetSparkMode) {
         Serial.print("Resetting Spark mode");
         bool sparkModeFileExists = LittleFS.exists(sparkModeFileName.c_str());
-        if (sparkModeFileExists) {
-            LittleFS.remove(sparkModeFileName.c_str());
+        if (sparkModeFileExists && !LittleFS.remove(sparkModeFileName.c_str())) {
+            Serial.println("Failed to remove Spark mode config; restart cancelled.");
+            return;
         }
     }
     Serial.println();
@@ -256,24 +253,32 @@ void SparkDataControl::readOpModeFromFile() {
     file.close();
     Serial.printf("OPMode: %s\n", line.c_str());
 
-    sparkModeInput = (OperationMode)(line[0] - '0'); // was: stoi(line);
-
-    if (sparkModeInput != 0) {
+    if (SparkModeConfig::parseOperationMode(line, sparkModeInput)) {
         operationMode_ = sparkModeInput;
         Serial.printf("Reading operation mode from file: %d\n", sparkModeInput);
+    } else if (line.empty() || line[0] != '0') {
+        Serial.println("Invalid operation mode in config; retaining boot mode.");
     }
 }
 
 void SparkDataControl::readBTModeFromFile() {
     string line;
     File file = LittleFS.open(btModeFileName.c_str());
+    if (!file) {
+        Serial.println("Bluetooth mode config not found; using BLE.");
+        currentBTMode_ = BT_MODE_BLE;
+        return;
+    }
 
     while (file.available()) {
         line += file.read();
     }
     Serial.printf("BTMode: %s\n", line.c_str());
     file.close();
-    currentBTMode_ = (BTMode)(line[0] - '0'); // was: stoi(line);
+    if (!SparkModeConfig::parseBTMode(line, currentBTMode_)) {
+        Serial.println("Invalid Bluetooth mode in config; using BLE.");
+        currentBTMode_ = BT_MODE_BLE;
+    }
 }
 
 #ifdef ENABLE_BATTERY_STATUS_INDICATOR
@@ -317,6 +322,13 @@ void SparkDataControl::resetStatus() {
     sparkAmpName = "Spark 40";
     withDelay = false;
     lastAmpBatteryUpdate = 0;
+    sparkSsr.clearMessageBuffer();
+    commandQueue.clear();
+    pendingLooperAcks.clear();
+    xSemaphoreTake(msgQueueMutex, portMAX_DELAY);
+    msgQueue.clear();
+    xSemaphoreGive(msgQueueMutex);
+    recoveringInputOverflow_ = false;
     SparkPresetControl::getInstance().resetStatus();
     SparkStatus::getInstance().resetStatus();
 }
@@ -361,9 +373,16 @@ void SparkDataControl::readPresetChecksums() {
 
 void SparkDataControl::checkForUpdates() {
 
-    if (msgQueue.size() > 0) {
-        processSparkData(msgQueue.front());
-        msgQueue.pop();
+    if (serviceIncoming()) {
+        return;
+    }
+    if (commandQueue.timedOut(millis())) {
+        Serial.println("Spark command acknowledgment timed out; disconnecting");
+        commandQueue.clear();
+        pendingLooperAcks.clear();
+        customPresetNumberChangePending = false;
+        bleControl->disconnectSparkPeer();
+        return;
     }
 
     SparkPresetControl::getInstance().checkForUpdates(operationMode_);
@@ -403,6 +422,13 @@ void SparkDataControl::checkForUpdates() {
         // Read incoming (serial) Bluetooth data, if available
         while (bleControl && bleControl->byteAvailable()) {
             byte inputByte = bleControl->readByte();
+            if (currentBTMsg.size() >= SparkInputQueue::MAX_BYTES) {
+                xSemaphoreTake(msgQueueMutex, portMAX_DELAY);
+                msgQueue.markOverflow();
+                xSemaphoreGive(msgQueueMutex);
+                serviceIncoming();
+                break;
+            }
             currentBTMsg.push_back(inputByte);
             int msgSize = currentBTMsg.size();
             if (msgSize > 0) {
@@ -421,6 +447,9 @@ void SparkDataControl::checkForUpdates() {
             }
         }
     }
+    if (operationMode_ == SPARK_MODE_APP) {
+        SparkPresetControl::getInstance().getMissingHWPresets();
+    }
 }
 
 void SparkDataControl::processSparkData(ByteVector &blk) {
@@ -429,10 +458,13 @@ void SparkDataControl::processSparkData(ByteVector &blk) {
     DEBUG_PRINTVECTOR(blk);
     DEBUG_PRINTLN();
     */
-    // Check if incoming message requires sending an acknowledgment
-    handleSendingAck(blk);
-
+    const auto ack = sparkSsr.needsAck(blk);
     MessageProcessStatus retCode = sparkSsr.processBlock(blk);
+    if (retCode == MSG_PROCESS_RES_INVALID) {
+        Serial.println("Invalid Spark message frame");
+        return;
+    }
+    handleSendingAck(ack);
     if (retCode == MSG_PROCESS_RES_REQUEST && operationMode_ == SPARK_MODE_AMP) {
         handleAmpModeRequest();
     }
@@ -549,44 +581,55 @@ bool SparkDataControl::getCurrentPreset(int num) {
 }
 
 bool SparkDataControl::triggerCommand(vector<CmdData> &msg) {
-    nextMessageNum++;
-    if (msg.size() > 0) {
-        currentCommand.assign(msg.begin(), msg.end());
+    if (!commandQueue.enqueue(msg)) {
+        Serial.println("Spark command queue full or invalid command");
+        return false;
     }
-    // sparkSsr.clearMessageBuffer();
-    DEBUG_PRINTLN("Sending message via BT.");
+    do {
+        ++nextMessageNum;
+    } while (nextMessageNum == 0 || nextMessageNum == specialMsgNum);
     return sendNextRequest();
-    // sparkSsr.clearMessageBuffer();
 }
 
 bool SparkDataControl::sendNextRequest() {
-    if (currentCommand.size() > 0) {
-        CmdData request = currentCommand.front();
-        ByteVector firstBlock = request.data;
-        AckData currRequest;
-        currRequest.cmd = request.cmd;
-        currRequest.subcmd = request.subcmd;
-        currRequest.detail = request.detail;
-        currRequest.msgNum = request.msgNum;
-
-        if (sendMessageToBT(firstBlock)) {
-            pendingLooperAcks.push_back(currRequest);
-            if (currentCommand.size() > 0) {
-                currentCommand.pop_front();
+    bool success = commandQueue.pump(millis(), [](const CmdData &request) {
+        ByteVector block = request.data;
+        if (!sendMessageToBT(block)) return false;
+        if (request.cmd == 0x01 && request.subcmd == 0x75) {
+            for (auto it = pendingLooperAcks.begin(); it != pendingLooperAcks.end();) {
+                if (it->msgNum == request.msgNum) {
+                    it = pendingLooperAcks.erase(it);
+                } else {
+                    ++it;
+                }
             }
-            return true;
+            if (pendingLooperAcks.size() >= 32) {
+                Serial.println("Discarding oldest unacknowledged looper request");
+                pendingLooperAcks.pop_front();
+            }
+            AckData entry;
+            entry.msgNum = request.msgNum;
+            entry.detail = request.detail;
+            pendingLooperAcks.push_back(entry);
         }
+        return true;
+    });
+    if (!success) {
+        Serial.println("Failed to send Spark command; disconnecting to resynchronize");
+        pendingLooperAcks.clear();
+        customPresetNumberChangePending = false;
+        bleControl->disconnectSparkPeer();
     }
-    return false;
+    return success;
 }
 
-void SparkDataControl::handleSendingAck(const ByteVector &blk) {
+void SparkDataControl::handleSendingAck(const tuple<bool, byte, byte> &ack) {
     bool ackNeeded;
     byte seq, subCmd;
 
     // Check if ack needed. In positive case the sequence number and command
     // are also returned to send back to requester
-    tie(ackNeeded, seq, subCmd) = sparkSsr.needsAck(blk);
+    tie(ackNeeded, seq, subCmd) = ack;
     if (ackNeeded) {
         DEBUG_PRINTLN("ACK required");
         if (operationMode_ == SPARK_MODE_AMP) {
@@ -597,7 +640,13 @@ void SparkDataControl::handleSendingAck(const ByteVector &blk) {
 
         DEBUG_PRINTLN("Sending acknowledgment");
         if (operationMode_ == SPARK_MODE_APP) {
-            triggerCommand(ackMsg);
+            for (const auto &block : ackMsg) {
+                ByteVector data = block.data;
+                if (!sendMessageToBT(data)) {
+                    Serial.println("Failed to send Spark acknowledgment");
+                    break;
+                }
+            }
         } else if (operationMode_ == SPARK_MODE_AMP) {
             bleControl->notifyClients(ackMsg);
         }
@@ -843,9 +892,10 @@ void SparkDataControl::handleIncomingAck() {
     SparkPresetControl &presetControl = SparkPresetControl::getInstance();
 
     AckData lastAck = sparkSsr.getLastAckAndEmpty();
+    const bool commandAck = commandQueue.acceptAck(lastAck);
     if (lastAck.cmd == 0x05) { // 05 is intermediate ack, not last message
         DEBUG_PRINTLN("Received intermediate ACK");
-        if (lastAck.subcmd == 0x01) {
+        if (commandAck && lastAck.subcmd == 0x01) {
             // send next part of command on intermediate ACK
             sendNextRequest();
         }
@@ -854,7 +904,7 @@ void SparkDataControl::handleIncomingAck() {
         DEBUG_PRINTLN("Received final ACK");
         if (lastAck.subcmd == 0x01) {
             // only execute preset number change on last ack for preset change
-            if (customPresetNumberChangePending) {
+            if (commandAck && customPresetNumberChangePending) {
                 currentMsg = sparkMsg.changeHardwarePreset(nextMessageNum, 128);
                 triggerCommand(currentMsg);
                 customPresetNumberChangePending = false;
@@ -875,19 +925,28 @@ void SparkDataControl::handleIncomingAck() {
         }
         if (lastAck.subcmd == 0x75) {
             byte msgNum = lastAck.msgNum;
-            byte looperCommand;
+            byte looperCommand = 0;
+            bool found = false;
             for (auto it = pendingLooperAcks.begin(); it != pendingLooperAcks.end(); /*NOTE: no incrementation of the iterator here*/) {
                 byte itMsgNum = (*it).msgNum;
                 if (itMsgNum == msgNum) {
                     looperCommand = (*it).detail;
+                    found = true;
                     it = pendingLooperAcks.erase(it); // erase returns the next iterator
                 } else {
                     ++it; // otherwise increment it by yourself
                 }
             }
-            updateLooperCommand(looperCommand);
-            Serial.println(looperControl_.getLooperStatus().c_str());
+            if (found) {
+                updateLooperCommand(looperCommand);
+                Serial.println(looperControl_.getLooperStatus().c_str());
+            } else {
+                Serial.println("Ignoring unmatched looper acknowledgment");
+            }
         }
+    }
+    if (commandAck && lastAck.cmd == 0x04) {
+        sendNextRequest();
     }
 }
 
@@ -908,17 +967,35 @@ void SparkDataControl::startBLEServer() {
 }
 
 bool SparkDataControl::checkBLEConnection() {
+    if (bleControl->takeScanRestartRequest()) {
+        if (bleControl->isScanning()) {
+            resetStatus();
+        } else {
+            resetStatus();
+            bleControl->startScan();
+        }
+        if (serviceIncoming()) {
+            return false;
+        }
+    }
     if (bleControl->isAmpConnected()) {
+        if (bleControl->takeAmpNameRequest()) {
+            getAmpName();
+        }
         return true;
     }
     if (bleControl->isConnectionFound()) {
         if (bleControl->connectToServer()) {
+            if (bleControl->takeAmpNameRequest()) {
+                getAmpName();
+            }
             bleControl->subscribeToNotifications(&bleNotificationCallback);
             Serial.println("BLE connection to Spark established.");
             // delay(2000);
             return true;
         } else {
             Serial.println("Failed to connect, starting scan");
+            resetStatus();
             bleControl->startScan();
             return false;
         }
@@ -930,19 +1007,24 @@ void SparkDataControl::toggleBTMode() {
 
     if (operationMode_ == SPARK_MODE_AMP) {
         Serial.print("Switching Bluetooth mode to ");
+        BTMode newMode;
         if (currentBTMode_ == BT_MODE_BLE) {
             Serial.println("Serial");
-            currentBTMode_ = BT_MODE_SERIAL;
+            newMode = BT_MODE_SERIAL;
         } else if (currentBTMode_ == BT_MODE_SERIAL) {
             Serial.println("BLE");
-            currentBTMode_ = BT_MODE_BLE;
+            newMode = BT_MODE_BLE;
+        } else {
+            Serial.println("Invalid current Bluetooth mode.");
+            return;
         }
-        // Save new mode to file
-        File file = LittleFS.open(btModeFileName.c_str(), FILE_WRITE);
-        file.print(currentBTMode_);
-        file = LittleFS.open(sparkModeFileName.c_str(), FILE_WRITE);
-        file.print(SPARK_MODE_AMP);
-        file.close();
+        SparkLittleFsPresetStorage storage;
+        if (!storage.write(sparkModeFileName, to_string(SPARK_MODE_AMP)) ||
+            !storage.write(btModeFileName, to_string(newMode))) {
+            Serial.println("Failed to save Bluetooth mode; restart cancelled.");
+            return;
+        }
+        currentBTMode_ = newMode;
         Serial.println("Restarting in new BT mode");
         restartESP(false);
     }
@@ -962,13 +1044,16 @@ void SparkDataControl::bleNotificationCallback(
 
     // Triggered when data is received from Spark Amp in APP mode
     //  Transform data into ByteVetor and process
-    ByteVector chunk(&pData[0], &pData[length]);
+    if (length == 0) {
+        return;
+    }
+    ByteVector chunk(pData, pData + length);
     // DEBUG_PRINT("Incoming block: ");
     // DEBUG_PRINTVECTOR(chunk);
     // DEBUG_PRINTLN();
     //  DEBUG_PRINTF("Is notify: %s\n", isNotify ? "true" : "false");
     //   Add incoming data to message queue for processing
-    msgQueue.push(chunk);
+    queueMessage(chunk);
     // DEBUG_PRINTF("Seding back data via notify.");
     // vector<ByteVector> notifyVector = { chunk };
     // bleControl->writeBLE(notifyVector, false, false);
@@ -976,8 +1061,65 @@ void SparkDataControl::bleNotificationCallback(
 
 void SparkDataControl::queueMessage(ByteVector &blk) {
     if (blk.size() > 0) {
+        xSemaphoreTake(msgQueueMutex, portMAX_DELAY);
         msgQueue.push(blk);
+        xSemaphoreGive(msgQueueMutex);
     }
+}
+
+void SparkDataControl::queueDisconnect() {
+    xSemaphoreTake(msgQueueMutex, portMAX_DELAY);
+    msgQueue.clear();
+    msgQueue.push(ByteVector{});
+    xSemaphoreGive(msgQueueMutex);
+}
+
+bool SparkDataControl::serviceIncoming() {
+    ByteVector incoming;
+    xSemaphoreTake(msgQueueMutex, portMAX_DELAY);
+    const bool overflowed = msgQueue.overflowed();
+    bool received = false;
+    if (!overflowed) {
+        received = msgQueue.pop(incoming);
+    }
+    xSemaphoreGive(msgQueueMutex);
+
+    if (overflowed) {
+        if (!recoveringInputOverflow_) {
+            Serial.println("Spark input queue overflow; disconnecting to resynchronize");
+            recoveringInputOverflow_ = true;
+            sparkSsr.clearMessageBuffer();
+            currentBTMsg.clear();
+            commandQueue.clear();
+            pendingLooperAcks.clear();
+            customPresetNumberChangePending = false;
+        }
+        if (bleControl->hasSparkPeer()) {
+            bleControl->disconnectSparkPeer();
+        } else {
+            xSemaphoreTake(msgQueueMutex, portMAX_DELAY);
+            msgQueue.clear();
+            xSemaphoreGive(msgQueueMutex);
+            recoveringInputOverflow_ = false;
+        }
+        return true;
+    }
+    if (received && incoming.empty()) {
+        sparkSsr.clearMessageBuffer();
+        currentBTMsg.clear();
+        commandQueue.clear();
+        pendingLooperAcks.clear();
+        customPresetNumberChangePending = false;
+        recoveringInputOverflow_ = false;
+        while (bleControl->byteAvailable()) {
+            bleControl->readByte();
+        }
+        return true;
+    }
+    if (received) {
+        processSparkData(incoming);
+    }
+    return false;
 }
 
 bool SparkDataControl::sendMessageToBT(ByteVector &msg) {
@@ -1079,8 +1221,10 @@ bool SparkDataControl::updateLooperSettings() {
     return triggerCommand(currentMsg);
 }
 
-void SparkDataControl::startLooperTimer(void *args) {
-    looperControl_.run(args);
+void SparkDataControl::updateLooper() {
+    if (operationMode_ == SPARK_MODE_APP) {
+        looperControl_.tick(millis());
+    }
 }
 
 void SparkDataControl::updateLooperCommand(byte lastCommand) {

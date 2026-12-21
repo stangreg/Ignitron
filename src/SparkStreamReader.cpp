@@ -6,8 +6,13 @@
  */
 
 #include "SparkStreamReader.h"
+#include "SparkProtocolLimits.h"
 
-SparkStreamReader::SparkStreamReader() : message{}, unstructuredData{}, msgData{}, msgPos(0) {
+#include <cstdint>
+#include <cstring>
+
+SparkStreamReader::SparkStreamReader(SparkStatus &status)
+    : statusObject(status), message{}, unstructuredData{}, msgData{}, msgPos(0) {
 }
 
 string SparkStreamReader::getJson() {
@@ -17,13 +22,15 @@ string SparkStreamReader::getJson() {
 void SparkStreamReader::setMessage(const vector<ByteVector> &msg_) {
     unstructuredData = msg_;
     message.clear();
+    parseError_ = false;
 }
 
 byte SparkStreamReader::readByte() {
-    byte aByte;
-    aByte = msgData[msgPos];
-    msgPos += 1;
-    return aByte;
+    if (static_cast<size_t>(msgPos) >= msgData.size()) {
+        parseError_ = true;
+        return 0;
+    }
+    return msgData[msgPos++];
 }
 
 string SparkStreamReader::readPrefixedString() {
@@ -32,6 +39,10 @@ string SparkStreamReader::readPrefixedString() {
     // offset removed from string length byte to get real length
     int realStrLength = readByte() - 0xa0;
     string aStr = "";
+    if (realStrLength < 0 || static_cast<size_t>(realStrLength) > msgData.size() - msgPos) {
+        parseError_ = true;
+        return aStr;
+    }
     // reading string
     for (int i = 0; i < realStrLength; i++) {
         aStr += char(readByte());
@@ -53,6 +64,10 @@ string SparkStreamReader::readString() {
     }
 
     string aStr = "";
+    if (strLength < 0 || static_cast<size_t>(strLength) > msgData.size() - msgPos) {
+        parseError_ = true;
+        return aStr;
+    }
     for (int i = 0; i < strLength; i++) {
         aStr += char(readByte());
     }
@@ -63,19 +78,17 @@ string SparkStreamReader::readString() {
 float SparkStreamReader::readFloat() {
     byte prefix = readByte(); // should be ca
 
-    // using union struct to share memory for easy transformation of bytes to float
-    union {
-        float f;
-        unsigned long ul;
-    } u;
-
     byte a, b, c, d;
     a = readByte();
     b = readByte();
     c = readByte();
     d = readByte();
-    u.ul = (a << 24) | (b << 16) | (c << 8) | d;
-    float val = u.f;
+    const uint32_t bits = (static_cast<uint32_t>(a) << 24) |
+                          (static_cast<uint32_t>(b) << 16) |
+                          (static_cast<uint32_t>(c) << 8) | d;
+    static_assert(sizeof(float) == sizeof(bits), "Spark protocol requires 32-bit floats");
+    float val;
+    std::memcpy(&val, &bits, sizeof(val));
     return val;
 }
 
@@ -90,8 +103,8 @@ bool SparkStreamReader::readOnOff() {
         break;
     default:
         DEBUG_PRINTLN("Incorrect on/off state");
-        return "?";
-        break;
+        parseError_ = true;
+        return false;
     }
 }
 
@@ -100,6 +113,7 @@ void SparkStreamReader::readEffectParameter() {
     string effect = readPrefixedString();
     byte param = readByte();
     float val = readFloat();
+    if (parseError_) return;
 
     // Build string representations
     sb.startStr();
@@ -118,6 +132,7 @@ void SparkStreamReader::readEffect() {
     // Read object
     string effect1 = readPrefixedString();
     string effect2 = readPrefixedString();
+    if (parseError_) return;
 
     // Build string representations
     sb.startStr();
@@ -135,6 +150,7 @@ void SparkStreamReader::readHardwarePreset() {
     // Read object
     readByte();
     byte presetNum = readByte() + 1;
+    if (parseError_) return;
 
     // Build string representations
     sb.startStr();
@@ -174,6 +190,7 @@ void SparkStreamReader::readHWChecksums(byte subCmd) {
     }
     sb.endStr();
 
+    if (parseError_) return;
     statusObject.hwChecksums() = checksums;
     statusObject.lastMessageType() = MSG_TYPE_HWCHECKSUM;
 }
@@ -182,6 +199,7 @@ void SparkStreamReader::readStoreHardwarePreset() {
     // Read object
     readByte();
     byte presetNum = readByte() + 1;
+    if (parseError_) return;
 
     // Build string representations
     sb.startStr();
@@ -196,6 +214,7 @@ void SparkStreamReader::readEffectOnOff() {
     // Read object
     string effect = readPrefixedString();
     boolean isOn = readOnOff();
+    if (parseError_) return;
 
     statusObject.currentEffect().name = effect;
     statusObject.currentEffect().isOn = isOn;
@@ -220,7 +239,7 @@ void SparkStreamReader::readPreset() {
     DEBUG_PRINTLN();
     */
 
-    Preset &currentPreset = statusObject.currentPreset();
+    Preset currentPreset;
 
     readByte();
     byte preset = readByte();
@@ -287,7 +306,11 @@ void SparkStreamReader::readPreset() {
         sb.addSeparator();
         sb.addBool("IsOn", eOnOff);
         sb.addSeparator();
-        int numOfParameters = readByte() - char(0x90);
+        int numOfParameters = readByte() - 0x90;
+        if (numOfParameters < 0) {
+            parseError_ = true;
+            return;
+        }
         // DEBUG_PRINTF("  Number of Parameters: %d\n", numOfParameters);
         // DEBUG_PRINTF("Free memory before parameters: %d\n", xPortGetFreeHeapSize());
         sb.addPython("\"Parameters\":[");
@@ -303,6 +326,7 @@ void SparkStreamReader::readPreset() {
             //	SparkHelper::intToHex(spec));
             // DEBUG_PRINTF("Free memory before reading float: %d\n", xPortGetFreeHeapSize());
             float val = readFloat();
+            if (parseError_) return;
             // DEBUG_PRINTF("    Parameter Value: %f\n", val);
             currentParameter.number = num;
             currentParameter.special = spec;
@@ -330,6 +354,7 @@ void SparkStreamReader::readPreset() {
     sb.addPython("],");
     sb.addNewline();
     byte chksum = readByte();
+    if (parseError_) return;
     currentPreset.checksum = chksum;
     sb.addStr("Checksum", SparkHelper::intToHex(chksum));
     sb.addNewline();
@@ -339,6 +364,7 @@ void SparkStreamReader::readPreset() {
     currentPreset.json = sb.getJson();
     currentPreset.isEmpty = false;
 
+    statusObject.currentPreset() = std::move(currentPreset);
     statusObject.isPresetUpdated() = true;
     statusObject.lastMessageType() = MSG_TYPE_PRESET;
 }
@@ -362,6 +388,7 @@ void SparkStreamReader::readLooperSettings() {
     bool click = readOnOff();
     bool unknownOnOff = readOnOff();
     unsigned int maxDuration = readInt16();
+    if (parseError_) return;
 
     // Build string representations
     sb.startStr();
@@ -400,7 +427,9 @@ void SparkStreamReader::readLooperSettings() {
 
 void SparkStreamReader::readLooperCommand() {
 
-    statusObject.lastLooperCommand() = readByte();
+    const byte command = readByte();
+    if (parseError_) return;
+    statusObject.lastLooperCommand() = command;
     DEBUG_PRINT("Received looper command: ");
     DEBUG_PRINTVECTOR(msgData);
     DEBUG_PRINTLN();
@@ -413,9 +442,10 @@ void SparkStreamReader::readLooperStatus() {
     byte count = readByte();
     byte bars = readByte();
     int numberOfLoops = readByte();
-    statusObject.numberOfLoops() = numberOfLoops;
     bool unknownOnOff1 = readByte();
     bool unknownOnOff2 = readByte();
+    if (parseError_) return;
+    statusObject.numberOfLoops() = numberOfLoops;
 
     sb.startStr();
     sb.addInt("BPM", bpm);
@@ -436,6 +466,7 @@ void SparkStreamReader::readLooperStatus() {
 
 void SparkStreamReader::readTapTempo() {
     float bpm = readFloat();
+    if (parseError_) return;
 
     sb.startStr();
     sb.addFloat("BPM", bpm, "python");
@@ -445,6 +476,7 @@ void SparkStreamReader::readTapTempo() {
 
 void SparkStreamReader::readMeasure() {
     float measure = readFloat();
+    if (parseError_) return;
     statusObject.measure() = measure;
 
     sb.startStr();
@@ -456,6 +488,7 @@ void SparkStreamReader::readMeasure() {
 void SparkStreamReader::readTuner() {
     byte note = readByte();
     float offset = readFloat();
+    if (parseError_) return;
     statusObject.note() = note;
     statusObject.noteOffset() = offset;
 
@@ -469,6 +502,7 @@ void SparkStreamReader::readTuner() {
 void SparkStreamReader::readTunerOnOff() {
     // Read object
     boolean isOn = readOnOff();
+    if (parseError_) return;
 
     // Build string representations
     sb.startStr();
@@ -485,10 +519,12 @@ void SparkStreamReader::readTunerOnOff() {
 
 void SparkStreamReader::readPresetRequest() {
     int type = readByte();
+    if (parseError_) return;
     if (type == 1) {
         statusObject.lastMessageType() = MSG_REQ_CURR_PRESET;
     } else {
         int presetNum = readByte();
+        if (parseError_) return;
         DEBUG_PRINTF("Request for preset %d\n", presetNum + 1);
         switch (presetNum) {
         case 0:
@@ -529,7 +565,7 @@ void SparkStreamReader::readAmpStatus() {
     readInt();
     readInt();
 
-    SparkStatus &statusObject = SparkStatus::getInstance();
+    if (parseError_) return;
     statusObject.isAmpBatteryPowered() = isBatteryPowered;
     statusObject.ampBatteryLevel() = (BatteryLevel)batteryLevel;
     statusObject.ampBatteryChargingStatus() = (BatteryChargingStatus)chargingStatus;
@@ -538,6 +574,7 @@ void SparkStreamReader::readAmpStatus() {
 
 void SparkStreamReader::readSerialNumber() {
     string serialNumber = readString();
+    if (parseError_) return;
     // Serial number seems to come with additional F7 character at the end
     serialNumber = serialNumber.substr(0, serialNumber.length() - 1);
 
@@ -554,6 +591,7 @@ void SparkStreamReader::readSerialNumber() {
 void SparkStreamReader::readInputVolume() {
     // Read object
     float volume = readFloat();
+    if (parseError_) return;
     // Build string representations
     sb.startStr();
     sb.addFloat("Input Volume", volume);
@@ -577,6 +615,7 @@ boolean SparkStreamReader::structureData(bool processHeader) {
 
         int blockLength;
         if (processHeader) {
+            if (block.size() < 16) return false;
             blockLength = block[6];
         } else {
             blockLength = block.size();
@@ -609,7 +648,7 @@ boolean SparkStreamReader::structureData(bool processHeader) {
     DEBUG_PRINTLN();
     // DEBUG_PRINTLN("...Processed");
 
-    if (blockContent[0] != 0xF0 || blockContent[1] != 0x01) {
+    if (blockContent.size() < 2 || blockContent[0] != 0xF0 || blockContent[1] != 0x01) {
         Serial.println("Invalid block start, ignoring all data");
         return false;
     }
@@ -627,60 +666,54 @@ boolean SparkStreamReader::structureData(bool processHeader) {
         }
     }
 
-    vector<CmdData> chunk_8bit = {};
-    for (auto chunk : chunks) {
+    ByteVector concatData;
+    int expectedChunk = 0;
+    int expectedCount = 0;
+    byte expectedCmd = 0;
+    byte expectedMessageNum = 0;
+    for (const auto &chunk : chunks) {
+        if (chunk.size() < 7 || chunk[0] != 0xF0 || chunk[1] != 0x01) {
+            return false;
+        }
         statusObject.lastMessageNum() = chunk[2];
         byte thisCmd = chunk[4];
         byte thisSubCmd = chunk[5];
         ByteVector data7bit = {};
         data7bit.assign(chunk.begin() + 6, chunk.end() - 1);
 
-        // DEBUG_PRINTLN("Converted to 8bit");
         CmdData currData;
         currData.cmd = thisCmd;
         currData.subcmd = thisSubCmd;
         currData.data = convertDataTo8bit(data7bit);
+        if ((thisCmd == 0x01 || thisCmd == 0x03) && thisSubCmd == 0x01) {
+            if (currData.data.size() < 3) return false;
+            const int count = currData.data[0];
+            const int index = currData.data[1];
+            if (expectedChunk == 0) {
+                expectedCount = count;
+                expectedCmd = thisCmd;
+                expectedMessageNum = chunk[2];
+            }
+            if (count < 1 || count != expectedCount || index != expectedChunk ||
+                thisCmd != expectedCmd || chunk[2] != expectedMessageNum ||
+                currData.data[2] != currData.data.size() - 3) {
+                return false;
+            }
+            concatData.insert(concatData.end(), currData.data.begin() + 3, currData.data.end());
+            ++expectedChunk;
+            if (expectedChunk == expectedCount) {
+                currData.data = std::move(concatData);
+                message.push_back(currData);
+                concatData.clear();
+                expectedChunk = 0;
+            }
+        } else {
+            if (expectedChunk != 0) return false;
+            message.push_back(currData);
+        }
+    }
 
-        chunk_8bit.push_back(currData);
-
-        // now check for mult-chunk messages and collapse their data into a single message
-        // multi-chunk messages are cmd/subCmd of 1,1 or 3,1
-
-        message.clear();
-        ByteVector concatData;
-        concatData.clear();
-        for (CmdData chunkData : chunk_8bit) {
-            thisCmd = chunkData.cmd;
-            thisSubCmd = chunkData.subcmd;
-            ByteVector thisData = chunkData.data;
-            if ((thisCmd == 0x01 || thisCmd == 0x03) && thisSubCmd == 0x01) {
-                // DEBUG_PRINTLN("Multi message");
-                // found a multi-message
-                int numChunks = thisData[0];
-                int thisChunk = thisData[1];
-                ByteVector thisDataSuffix;
-                thisDataSuffix.assign(thisData.begin() + 3, thisData.end());
-                for (auto by : thisDataSuffix) {
-                    concatData.push_back(by);
-                }
-                // if at last chunk of multi-chunk
-                if (thisChunk == numChunks - 1) {
-                    // DEBUG_PRINTLN("Last chunk to process");
-                    currData.cmd = thisCmd;
-                    currData.subcmd = thisSubCmd;
-                    currData.data = concatData;
-
-                    message.push_back(currData);
-                    concatData = {};
-                }
-            } else {
-                // copy old one
-                message.push_back(chunkData);
-            } // else
-        } // For all in 8-bit vector
-    } // for all chunks
-
-    return true;
+    return expectedChunk == 0 && !chunks.empty();
 }
 
 void SparkStreamReader::setInterpreter(const ByteVector &_msg) {
@@ -875,7 +908,6 @@ tuple<bool, byte, byte> SparkStreamReader::needsAck(const ByteVector &blk) {
     }
     byte direction[2] = {blk[4], blk[5]};
     byte lastMessageNum = blk[18];
-    statusObject.lastMessageNum() = lastMessageNum;
     byte cmd = blk[20];
     byte subCmd = blk[21];
 
@@ -919,27 +951,27 @@ void SparkStreamReader::preProcessBlock(ByteVector &blk) {
         return;
     }
 
-    auto it = blk.begin();
     ByteVector segment = {};
     ByteVector currentChunk = {};
 
     // Search blk for each occurrence of F7 and append to response
-    while (it != blk.end()) {
-        it = find(blk.begin(), blk.end(), endMarker);
-        if (it != blk.end()) {
-            segment.assign(blk.begin(), it + 1);
-            blk.assign(it + 1, blk.end());
-            if (lastReadByte != endMarker) {
-                currentChunk = response.back();
-                currentChunk.insert(currentChunk.end(), segment.begin(), segment.end());
-                response.pop_back();
-                response.push_back(currentChunk);
-                currentChunk = {};
-            } else {
-                response.push_back(segment);
-            }
-            lastReadByte = response.back().back();
+    while (!blk.empty()) {
+        auto it = find(blk.begin(), blk.end(), endMarker);
+        if (it == blk.end()) {
+            break;
         }
+        segment.assign(blk.begin(), it + 1);
+        blk.erase(blk.begin(), it + 1);
+        if (lastReadByte != endMarker) {
+            currentChunk = response.back();
+            currentChunk.insert(currentChunk.end(), segment.begin(), segment.end());
+            response.pop_back();
+            response.push_back(currentChunk);
+            currentChunk = {};
+        } else {
+            response.push_back(segment);
+        }
+        lastReadByte = response.back().back();
     }
     // If a remainder is left in blk, append to previous block
     if (blk.size() > 0) {
@@ -981,7 +1013,11 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
     // 2. Build command (response) vector by splitting blocks into F001...F7 blocks
 
     // Remove 01FE header
-    if (blk[0] == 0x01 && blk[1] == 0xFE && blk.size() > 16) {
+    if (blk.empty()) {
+        return retValue;
+    }
+
+    if (blk.size() > 16 && blk[0] == 0x01 && blk[1] == 0xFE) {
         // Block starts with 01FE and is long enough
         // Read meta data of block
         int blkLength = blk[6];
@@ -991,31 +1027,41 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
         msgFromSpark = dir[0] == 0x41 && dir[1] == 0xFF;
 
         // Cut off header after extracting information
-        blk.assign(blk.begin() + 16, blk.end());
+        blk.erase(blk.begin(), blk.begin() + 16);
+    }
+    size_t bufferedBytes = 0;
+    for (const auto &chunk : response) {
+        bufferedBytes += chunk.size();
+    }
+    if (blk.size() > SparkProtocolLimits::MAX_BUFFERED_BYTES - bufferedBytes) {
+        clearMessageBuffer();
+        return MSG_PROCESS_RES_INVALID;
     }
     // FROM HERE NO HEADER IS PRESENT ANYMORE and blk should start with F001 (after preprocessing)
 
     // Cut blk into chunks and append to response
     preProcessBlock(blk);
 
+    if (response.size() > SparkProtocolLimits::MAX_BUFFERED_CHUNKS) {
+        clearMessageBuffer();
+        return MSG_PROCESS_RES_INVALID;
+    }
     if (response.size() == 0) {
         return retValue;
     }
 
     // Check if last block is final and which command
     ByteVector currentBlock = response.back();
-    byte seq = currentBlock[2];
-    byte cmd = currentBlock[4];
-    byte subCmd = currentBlock[5];
-
     if (!(isValidBlockWithoutHeader(currentBlock))) {
-        /*
-        DEBUG_PRINTLN("Block not ready for processing, skipping further processing.");
-        DEBUG_PRINTVECTOR(currentBlock);
-        DEBUG_PRINTLN();
-        */
+        if (currentBlock.back() == endMarker) {
+            clearMessageBuffer();
+            return MSG_PROCESS_RES_INVALID;
+        }
         return retValue;
     }
+
+    byte cmd = currentBlock[4];
+    byte subCmd = currentBlock[5];
 
     // Check if currentBlock is last block of command
     // If we don't have a 01 or 03 command with 01/10/38 sub command, we are ready to process
@@ -1024,6 +1070,10 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
     }
     // Multi-chunk message
     else {
+        if (currentBlock.size() < 10) {
+            clearMessageBuffer();
+            return MSG_PROCESS_RES_INVALID;
+        }
         int numChunks = currentBlock[7];
         int thisChunk = currentBlock[8];
         if ((thisChunk + 1) == numChunks) {
@@ -1034,6 +1084,16 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
     // Process data if the block just analyzed was the last
     if (msgLastBlock) {
         msgLastBlock = false;
+        {
+            SparkStatus scratch;
+            SparkStreamReader validator(scratch);
+            validator.setMessage(response);
+            validator.readMessage(false);
+            if (validator.parseError_) {
+                clearMessageBuffer();
+                return MSG_PROCESS_RES_INVALID;
+            }
+        }
         setMessage(response);
         DEBUG_PRINT("Message received: ");
         for (auto chunk : response) {
@@ -1042,6 +1102,10 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
         }
 
         readMessage(false);
+        if (parseError_) {
+            clearMessageBuffer();
+            return MSG_PROCESS_RES_INVALID;
+        }
         response.clear();
         lastReadByte = 0x00;
         retValue = MSG_PROCESS_RES_COMPLETE;
@@ -1066,6 +1130,7 @@ void SparkStreamReader::interpretData() {
 
         setInterpreter(thisData);
         runInterpreter(thisCmd, thisSubCmd);
+        if (parseError_) return;
     }
     // message.clear();
 }
@@ -1073,6 +1138,8 @@ void SparkStreamReader::interpretData() {
 vector<CmdData> SparkStreamReader::readMessage(bool processHeader) {
     if (structureData(processHeader)) {
         interpretData();
+    } else {
+        parseError_ = true;
     }
     return message;
 }
@@ -1080,11 +1147,11 @@ vector<CmdData> SparkStreamReader::readMessage(bool processHeader) {
 bool SparkStreamReader::isValidBlockWithoutHeader(const ByteVector &blk) {
 
     // Checks done:
-    // 1. Block has a length of at least 3
+    // 1. Block contains the header and end marker
     // 2. Block starts with F0 01
     // 3. Block ends with F7
 
-    if (blk.size() < 3)
+    if (blk.size() < 7)
         return false;
     if (blk[0] != 0xF0 || blk[1] != 0x01)
         return false;
@@ -1132,6 +1199,9 @@ unsigned int SparkStreamReader::readInt16() {
 void SparkStreamReader::clearMessageBuffer() {
     DEBUG_PRINTLN("Clearing response buffer.");
     response.clear();
+    lastReadByte = 0;
+    msgLastBlock = false;
+    parseError_ = false;
 }
 
 ByteVector SparkStreamReader::convertDataTo8bit(ByteVector input) {
@@ -1161,6 +1231,7 @@ ByteVector SparkStreamReader::convertDataTo8bit(ByteVector input) {
 
 void SparkStreamReader::readAmpName() {
     string ampName = readPrefixedString();
+    if (parseError_) return;
 
     // Build string representations
     sb.startStr();

@@ -28,7 +28,7 @@ public:
     const int bpm() const { return looperSetting_.bpm; }
     const int beatOnOff() const { return beatOnOff_; }
     void init();
-    static void run(void *args);
+    void tick(uint32_t now);
     void stop();
     void start();
     static void reset();
@@ -73,7 +73,7 @@ private:
     static bool increaseBar_;
 
     static float beatInterval_;
-    static unsigned long lastBeatTimestamp;
+    static uint32_t lastBeatTimestamp;
     static bool beatOnOff_;
 
     static bool resetTrigger_;
@@ -86,6 +86,7 @@ private:
     static int loopCount_;
 
     static void increaseBeat();
+    static void resetAt(uint32_t now);
 };
 
 #endif /* SPARKLOOPERTIMER_H_ */

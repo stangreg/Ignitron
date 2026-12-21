@@ -1,8 +1,9 @@
 #ifndef SPARKPRESETCONTROL_H
 #define SPARKPRESETCONTROL_H
 
-#include "SparkDataControl.h"
 #include "SparkPresetBuilder.h"
+#include "SparkPresetPoller.h"
+#include "SparkLittleFsPresetStorage.h"
 #include "SparkStatus.h"
 #include "SparkTypes.h"
 
@@ -20,7 +21,7 @@ public:
     SparkPresetControl(const SparkPresetControl &) = delete; // Disable copy constructor
     SparkPresetControl &operator=(const SparkPresetControl &) = delete;
 
-    void init();
+    void init(SparkDataControl &dataControl);
 
     // Return active or pending preset/bank, set/get active preset number
     const Preset &activePreset() const { return activePreset_; }
@@ -106,11 +107,10 @@ private:
 
     string responseMsg_ = "";
 
-    int lastUpdateCheck = 0;
-    int updateInterval = 3000;
-
+    SparkLittleFsPresetStorage presetStorage;
     SparkPresetBuilder presetBuilder;
-    SparkDataControl *sparkDC;
+    SparkPresetPoller presetPoller;
+    SparkDataControl *sparkDC = nullptr;
     SparkStatus &statusObject = SparkStatus::getInstance();
 
     string sparkPresetFileName = "/config/SparkPreset.config";
@@ -121,7 +121,6 @@ private:
     void setPresetDeletionFlag();
     void updatePendingBankStatus();
 
-    static void checkForMissingPresets(void *args);
     void updatePendingPreset(int bnk);
     void setActiveHWPreset();
 };
