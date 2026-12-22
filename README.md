@@ -55,6 +55,22 @@ Software: [click here](https://github.com/stangreg/Ignitron/blob/main/src/)
 
 Hardware: [click here](https://github.com/stangreg/Ignitron/blob/main/hardware/)
 
+## Backing up the filesystem
+
+Install the extraction dependency into PlatformIO's Python environment:
+
+```sh
+~/.platformio/penv/bin/python -m pip install -r requirements-downloadfs.txt
+```
+
+On Windows, use `%USERPROFILE%\.platformio\penv\Scripts\python.exe` instead.
+Close the serial monitor, then run `pio run -e node32s -t downloadfs`.
+The device restarts during the download. Extracted files go to `unpacked_fs`;
+an existing extraction is preserved in a sibling `unpacked_fs.previous-*` directory.
+Set `custom_unpack_dir` in the PlatformIO environment to choose another destination.
+Filenames are decoded as UTF-8. If invalid UTF-8 is encountered, extraction retries
+with Latin-1 and warns that non-ASCII names may differ from the originals.
+
 # Operating Ignitron
 
 ## Table of contents

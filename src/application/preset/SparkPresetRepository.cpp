@@ -452,7 +452,8 @@ string SparkPresetRepository::processFilename(string filename, const Preset &pre
     const int nameLength = filename.length();
     filename.resize(min(24, nameLength));
 
-    string presetFileName = "/" + filename + ".json";
+    //string presetFileName = "/" + filename + ".json";
+    string presetFileName = filename + ".json";
     unsigned int counter = 0;
     Serial.printf("Store preset with filename %s\n", presetFileName.c_str());
     if (!overwrite) {

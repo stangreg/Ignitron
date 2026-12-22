@@ -1,0 +1,12 @@
+{"PresetNumber": 127, "UUID": "FB077DE0-5285-4BE1-9E43-1621C1F87F24", 
+"Name": "FSF Drive ", "Version": "0.7", "Description": "Classic Marshall 70's rock tone with overdrive and reverb", "Icon": "icon.png", "BPM": 120.0000, 
+"Pedals": [
+{"Name": "bias.noisegate", "IsOn": true, "Parameters":[0.1547, 0.0000, 1.0000]}, 
+{"Name": "LA2AComp", "IsOn": false, "Parameters":[0.0000, 0.4175, 0.3357]}, 
+{"Name": "DistortionTS9", "IsOn": true, "Parameters":[0.0999, 0.5962, 0.7953]}, 
+{"Name": "OrangeAD30", "IsOn": true, "Parameters":[0.6545, 0.6018, 0.6983, 0.4952, 1.0000]}, 
+{"Name": "Tremolo", "IsOn": false, "Parameters":[0.3214, 0.6999, 0.5962]}, 
+{"Name": "DelayMono", "IsOn": false, "Parameters":[0.2479, 0.1940, 0.0000, 0.3000, 1.0000]}, 
+{"Name": "bias.reverb", "IsOn": false, "Parameters":[0.2127, 0.5367, 0.3116, 0.2334, 0.2127, 0.7916, 0.2000, 1.0000]}],
+"Checksum": "CA"
+}

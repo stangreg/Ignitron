@@ -398,6 +398,17 @@ void SparkStreamReader::readPreset() {
     }
     sb.addPython("],");
     sb.addNewline();
+    if (parseError_) return;
+    const size_t remaining = msgData.size() - static_cast<size_t>(msgPos);
+    // Spark NEO includes two additional floats between the pedals and checksum.
+    if (remaining == 11 && msgData[msgPos] == 0xCA && msgData[msgPos + 5] == 0xCA) {
+        DEBUG_PRINT("Reading additional floats between pedals and checksum\n");
+        readFloat();
+        readFloat();
+    } else if (remaining != 1) {
+        parseError_ = true;
+        return;
+    }
     byte chksum = readByte();
     if (parseError_) return;
     currentPreset.checksum = chksum;

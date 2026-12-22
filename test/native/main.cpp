@@ -360,6 +360,9 @@ static void testPresetJson() {
         check(decoded.pedals[3].name == "Plexi" &&
                   std::fabs(decoded.pedals[3].parameters[0].value - 1.0f) < 0.0001f,
               "the multi-block preset preserves effect parameters");
+        SparkMessage checksumEncoder;
+        check(decoded.checksum == checksumEncoder.getPresetChecksum(preset),
+              "the decoded preset retains the transmitted checksum");
 
         SparkStatus cleanStatus;
         SparkStreamReader missingFirst;
@@ -586,6 +589,75 @@ public:
     }
     bool remove(const string &path) override { return files.erase(path) != 0; }
 };
+
+static void testNeoPresetChecksum() {
+    // Captured Spark NEO hardware-preset response; the amp reported checksum 0x6B.
+    const vector<string> chunks = {
+        "F001EE0C03012010001900015924003234393933443900352D374138412D00344342432D4131F7",
+        "F001EE3B03010010011937352D360030413237353043104230413126435210554E434823302EF7",
+        "F001EE7A0301301002193720286900636F6E2E706E67654A42400000172E00626961732E6E6FF7",
+        "F001EE49030100100319697365675861746543130011594A3D4627750111414A3F3F55550211F7",
+        "F001EE590301081004194A000000020028426C756543586F6D7043140011454A3E4558110111F7",
+        "F001EE760301281005194A3E4F002C0802114A3E2E724D2203114A3F5B4D03222850726F436FF7",
+        "F001EE78030140100619526174432D1300114A3E05302C7801114A3E1F5F4C6502114A3F5F3DF7",
+        "F001EE7003011010071967274F4460533530434E43156600114A3F1F0B112601114A3F143B23F7",
+        "F001EE5303013010081902114A3E35541A5F03114A3F362E147D04114A3F0E4F0C6829477569F7",
+        "F001EE1A030100100919746172456C5136431700114A6E3E73777F01114A6C3F060C4D02114AF7",
+        "F001EE78030100100A193F0E4D790603114A3F0000004604114A3F13421C2605114A3F161B3EF7",
+        "F001EE07030130100B1906114A3F080000002C56696E007461676544656C6C6179431400114AF7",
+        "F001EE15030170100C193E1D09591601114A3E48022C6602114A3E1E0C651603114A3F000000F7",
+        "F001EE0C030108100D192B62696100732E72657665723662431700114A3F30792D0F01114A3FF7",
+        "F001EE6A030120100E196F2015023B114A3E442710031B114A3E7B581C0403114A3F354F6605F7",
+        "F001EE1D030158100F18114A3D6D5A613C06114A3D4C1F4C4D4A41680000014A3F0000006BF7"
+    };
+
+    SparkStreamReader reader;
+    SparkStatus status;
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        ByteVector frame = SparkHelper::hexStringToByteVector(chunks[i]);
+        const MessageProcessStatus result = processAndApply(reader, status, frame);
+        check(result == (i + 1 == chunks.size() ? MSG_PROCESS_RES_COMPLETE : MSG_PROCESS_RES_INCOMPLETE),
+              "the captured NEO response is reassembled");
+    }
+    const Preset &preset = status.currentPreset();
+    check(preset.name == "CRUNCH" && preset.checksum == 0x6B &&
+              preset.json.find("\"Checksum\": \"6B\"") != string::npos,
+          "the NEO trailer is skipped and its actual checksum is retained in JSON");
+
+    MemoryPresetStorage storage;
+    const string serial = "AMP1";
+    SparkPresetRepository repository(storage, serial);
+    repository.initHWPresets();
+    repository.insertHWPreset(1, preset);
+    repository.initHWPresets();
+    check(repository.getPreset(0, 2).checksum == 0x6B,
+          "the NEO hardware checksum survives saving and reloading");
+    repository.validateChecksums({0, 0x6B, 0, 0});
+    check(!repository.isHWPresetMissing(2), "a matching NEO checksum keeps the cache valid");
+    repository.validateChecksums({0, 0x6C, 0, 0});
+    check(repository.isHWPresetMissing(2), "a changed NEO checksum invalidates the cache");
+
+    for (bool truncated : {false, true}) {
+        SparkStreamReader malformedReader;
+        SparkStatus malformedStatus;
+        for (size_t i = 0; i < chunks.size(); ++i) {
+            ByteVector frame = SparkHelper::hexStringToByteVector(chunks[i]);
+            if (i + 1 == chunks.size()) {
+                if (truncated) {
+                    --frame[9];
+                    frame.erase(frame.end() - 2);
+                } else {
+                    frame[frame.size() - 7] = 0x49;
+                }
+            }
+            const MessageProcessStatus result = processAndApply(malformedReader, malformedStatus, frame);
+            if (i + 1 == chunks.size()) {
+                check(result == MSG_PROCESS_RES_INVALID && malformedStatus.currentPreset().isEmpty,
+                      "an invalid or truncated preset trailer is rejected rather than cached");
+            }
+        }
+    }
+}
 
 class FakeTransport : public SparkTransport {
 public:
@@ -1531,6 +1603,7 @@ int main() {
     testPresetPolling();
     testInputQueue();
     testPresetStorage();
+    testNeoPresetChecksum();
     testPresetControlActions();
     testAmpResponder();
     testPresentation();

@@ -4,7 +4,7 @@
 .vscode/launch.json
 .vscode/ipch
 logs/*
-unpacked_fs/*
+unpacked_fs*
 TestChecksumsPresets.txt
 .vscode/settings.json
 Ignitron.ino.cpp

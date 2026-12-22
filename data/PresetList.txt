@@ -38,62 +38,70 @@ SunshineOfMyLove.json
 SatrianiSatchBoogie.json
 WizoQuadrat1.json
 Wizo.json
--- Bank 9  
+-- Bank 9 
 MasterOfPuppets.json
 Megadeth.json
 GhostDanceMacabreMart.json
 CrazyTrain.json
--- Bank 10
+-- Bank 10 
 IronMaiden.json
 BangBang.json
 CleanForBallads.json
 OrangeAD30Arpeggio.json
--- Bank 11
+-- Bank 11 
 ModernVintageClean.json
 Oasis.json
 LynyrdSkynyrd.json
 EnglFireball.json
--- Bank 12
+-- Bank 12 
 Anastasia.json
 The1975.json
 PapaResortLastResort1.json
 DireStraits.json
--- Bank 13
+-- Bank 13 
+breakfastattiffanyJelmer.json
+semisonicclosingtime.json
 SultansOfSwingKnopfler.json
+BasketCase.json
+-- Bank 14 
+Mutha2.json
 TornadoOfSouls.json
 AintTalkinBoutLoveLARSON.json
 VanHalen.json
--- Bank 14
-SpookyMelody.json 
+-- Bank 15 
+FSFclean.json
+FSFDrive.json
+SpookyMelody.json
 NothingElseMattersMetall.json
+-- Bank 16 
 ZakkWyldeNoMoreTearsLead.json
 12stracoustrummingCN1.json
--- Bank 15
 SilverShip.json
-SweetMemory.json 
+SweetMemory.json
+-- Bank 17 
 DancingInTheRoom.json
 RoyalCrown.json
--- Bank 16
 WoodenBridge.json
-StoneBreaker.json 
+StoneBreaker.json
+-- Bank 18 
 CountryRoad.json
 BluesArk.json
--- Bank 17
 ModernStone.json
-CrazyCrue.json 
+CrazyCrue.json
+-- Bank 19 
 DarkSoul.json
 BritishAccent.json
--- Bank 18
 IronHammer.json
-MillenialLead.json 
+MillenialLead.json
+-- Bank 20 
 HeavyAxe.json
 DualTrain.json
--- Bank 19
 SpookyMelody.json
-FuzzyJam.json 
+FuzzyJam.json
+-- Bank 21 
 AngryMonkey.json
 HideAndSeek.json
--- Bank 20
 CleanRB5001.json
-CleanRB500.json 
+CleanRB500.json
+-- Bank 22 
 muffRB500.json
