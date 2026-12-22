@@ -115,6 +115,9 @@ From the project directory, build and run the native tests without an ESP32:
 pio run -e native -t run-native-tests
 ```
 
+The output names each test and reports each expected outcome as PASS or FAIL.
+The run stops at the first failed check.
+
 In VS Code, select **PlatformIO: native > Custom > Run native tests** from
 Project Tasks. The tests exercise
 the real application with fake transport, platform, input and in-memory storage;

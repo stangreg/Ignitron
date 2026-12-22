@@ -40,12 +40,24 @@ std::vector<std::string> nativeKeyboardCalls;
 
 static void captureButtonEvent(const SparkButtonEvent &event) { lastButtonEvent = event; }
 
+static const char *currentTest = nullptr;
+
 static void check(bool condition, const char *description) {
+    std::fprintf(stderr, "[%s] %s | Expected: %s\n",
+                 condition ? "PASS" : "FAIL", currentTest, description);
     if (!condition) {
-        std::fprintf(stderr, "FAIL: %s\n", description);
         std::exit(1);
     }
 }
+
+static void runTest(const char *name, void (*test)()) {
+    currentTest = name;
+    std::fprintf(stderr, "[TEST] %s\n", name);
+    test();
+    std::fprintf(stderr, "[PASS] %s\n", name);
+}
+
+#define RUN_TEST(test) runTest(#test, test)
 
 static void testKeyboardAdvertisingLifecycle() {
     SparkBLEKeyboard keyboard;
@@ -2584,45 +2596,45 @@ static void testPresetSelection() {
 }
 
 int main() {
-    testKeyboardAdvertisingLifecycle();
-    testKeyboardInitialization();
-    testPresetRequestEncoding();
-    testRequestDecoding();
-    testEmptyAndShortBlocks();
-    testMalformedPayloadDoesNotChangeStatus();
-    testPresetInfoDecoding();
-    testDecodedEventApplication();
-    testFragmentedRequest();
-    testAcknowledgmentEncoding();
-    testPresetJson();
-    testModeConfig();
-    testLooperTiming();
-    testLooperCommands();
-    testLooperCommandSequencing();
-    testPresetPolling();
-    testInputQueue();
-    testPresetStorage();
-    testPartialPresetBanks();
-    testNeoPresetChecksum();
-    testPresetControlActions();
-    testAmpCacheIdentity();
-    testBackgroundHardwareReads();
-    testStartupPresetSelection();
-    testAmpResponder();
-    testPresentation();
-    testLedController();
-    testButtonAdapter();
-    testDisplayEvents();
-    testApplicationWithFakePlatform();
+    RUN_TEST(testKeyboardAdvertisingLifecycle);
+    RUN_TEST(testKeyboardInitialization);
+    RUN_TEST(testPresetRequestEncoding);
+    RUN_TEST(testRequestDecoding);
+    RUN_TEST(testEmptyAndShortBlocks);
+    RUN_TEST(testMalformedPayloadDoesNotChangeStatus);
+    RUN_TEST(testPresetInfoDecoding);
+    RUN_TEST(testDecodedEventApplication);
+    RUN_TEST(testFragmentedRequest);
+    RUN_TEST(testAcknowledgmentEncoding);
+    RUN_TEST(testPresetJson);
+    RUN_TEST(testModeConfig);
+    RUN_TEST(testLooperTiming);
+    RUN_TEST(testLooperCommands);
+    RUN_TEST(testLooperCommandSequencing);
+    RUN_TEST(testPresetPolling);
+    RUN_TEST(testInputQueue);
+    RUN_TEST(testPresetStorage);
+    RUN_TEST(testPartialPresetBanks);
+    RUN_TEST(testNeoPresetChecksum);
+    RUN_TEST(testPresetControlActions);
+    RUN_TEST(testAmpCacheIdentity);
+    RUN_TEST(testBackgroundHardwareReads);
+    RUN_TEST(testStartupPresetSelection);
+    RUN_TEST(testAmpResponder);
+    RUN_TEST(testPresentation);
+    RUN_TEST(testLedController);
+    RUN_TEST(testButtonAdapter);
+    RUN_TEST(testDisplayEvents);
+    RUN_TEST(testApplicationWithFakePlatform);
 #if defined(ENABLE_BATTERY_STATUS_INDICATOR) && BATTERY_TYPE == BATTERY_TYPE_AMP
-    testBatteryMonitor();
+    RUN_TEST(testBatteryMonitor);
 #endif
-    testCommandQueue();
-    testSession();
-    testBankNavigation();
-    testConnectionAttempt();
-    testNotificationSubscription();
-    testPresetSelection();
+    RUN_TEST(testCommandQueue);
+    RUN_TEST(testSession);
+    RUN_TEST(testBankNavigation);
+    RUN_TEST(testConnectionAttempt);
+    RUN_TEST(testNotificationSubscription);
+    RUN_TEST(testPresetSelection);
     std::puts("Native tests passed");
     return 0;
 }
