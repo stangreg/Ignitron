@@ -19,12 +19,14 @@ public:
     SendResult send(const vector<CmdData> &command, OperationMode mode);
     bool pump();
     bool checkTimeout();
+    bool outgoingIdle() const { return session_.outgoingIdle(); }
     InputResult pollInput(ByteVector &frame);
     InputResult pollClassic(ByteVector &frame);
     SparkSession::Input receive(ByteVector &frame) { return session_.receive(frame); }
     SparkProtocolEvent &event() { return session_.reader().event(); }
     string json() { return session_.reader().getJson(); }
-    AckData takeAck() { return session_.reader().getLastAckAndEmpty(); }
+    AckData takeAck() { return session_.reader().takeAck(); }
+    void discardPartialResponse() { session_.reader().clearMessageBuffer(); }
     bool acceptAck(const AckData &ack) { return session_.acceptAck(ack); }
     bool takeLooperAck(byte number, byte &command) { return session_.takeLooperAck(number, command); }
     void sendAck(const tuple<bool, byte, byte> &ack, OperationMode mode);

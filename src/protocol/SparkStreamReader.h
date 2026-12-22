@@ -73,8 +73,8 @@ private:
     void readSerialNumber();
     void readInputVolume();
 
-    void preProcessBlock(ByteVector &blk);
-    bool blockIsStarted(ByteVector &blk);
+    void preProcessBlock(const ByteVector &blk);
+    bool blockIsStarted(const ByteVector &blk);
 
     // Functions to structure and process input data (high level)
     vector<CmdData> readMessage(bool processHeader = true);
@@ -107,7 +107,7 @@ public:
     tuple<boolean, byte, byte> needsAck(const ByteVector &block);
     MessageProcessStatus processBlock(ByteVector &block);
     SparkProtocolEvent &event() { return event_; }
-    AckData getLastAckAndEmpty();
+    AckData takeAck();
     void clearMessageBuffer();
 };
 

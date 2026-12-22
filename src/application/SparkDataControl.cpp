@@ -174,6 +174,8 @@ void SparkDataControl::resetStatus() {
     battery_.reset();
 #endif
     communication_.reset();
+    currentPresetRequestPending_ = false;
+    currentPresetRequestDeferred_ = false;
     presetControl_.resetStatus();
     statusObject.resetStatus();
 }
@@ -207,6 +209,13 @@ void SparkDataControl::checkForUpdates() {
     if (communication_.checkTimeout()) {
         presetControl_.cancelPresetChange();
         return;
+    }
+    if (currentPresetRequestPending_ &&
+        static_cast<uint32_t>(millis() - currentPresetRequestStarted_) >=
+            SparkPresetPoller::RESPONSE_TIMEOUT_MS) {
+        Serial.println("Timed out reading current preset.");
+        currentPresetRequestPending_ = false;
+        communication_.discardPartialResponse();
     }
 
     if (presetControl_.checkForUpdates(operationMode_)) getCurrentPresetFromSpark();
@@ -247,11 +256,23 @@ void SparkDataControl::checkForUpdates() {
         if (result == SparkCommunication::RESET) presetControl_.cancelPresetChange();
     }
     if (operationMode_ == SPARK_MODE_APP) {
-        const SparkPresetPoller::Action action = presetControl_.pollMissingHWPresets(millis(), processAction());
+        const SparkPresetPoller::Action action = presetControl_.pollMissingHWPresets(
+            millis(), processAction(), communication_.outgoingIdle() &&
+                !currentPresetRequestPending_ && !currentPresetRequestDeferred_);
         if (action.type == SparkPresetPoller::REQUEST_CURRENT) {
             getCurrentPresetFromSpark();
         } else if (action.type == SparkPresetPoller::REQUEST_HARDWARE) {
-            readHWPreset(action.preset);
+            if (!readHWPreset(action.preset)) presetControl_.cancelHWRead();
+        } else if (action.type == SparkPresetPoller::TIMED_OUT) {
+            Serial.printf("Timed out reading HW preset %d; will retry.\n", action.preset);
+            communication_.discardPartialResponse();
+        }
+        if (currentPresetRequestDeferred_ && processAction() && !currentPresetRequestPending_ &&
+            !presetControl_.hardwareReadPending() && communication_.outgoingIdle()) {
+            currentPresetRequestDeferred_ = false;
+            if (!getCurrentPresetFromSpark()) {
+                Serial.println("Failed to send deferred current preset request.");
+            }
         }
     }
 }
@@ -262,24 +283,35 @@ void SparkDataControl::processSparkData(ByteVector &blk) {
     DEBUG_PRINTVECTOR(blk);
     DEBUG_PRINTLN();
     */
-    const SparkSession::Input input = communication_.receive(blk);
-    const MessageProcessStatus retCode = input.status;
-    if (retCode == MSG_PROCESS_RES_INVALID) {
-        Serial.println("Invalid Spark message frame");
-        return;
-    }
-    if (retCode == MSG_PROCESS_RES_COMPLETE || retCode == MSG_PROCESS_RES_REQUEST) {
-        statusObject.apply(communication_.event());
-    }
-    communication_.sendAck(input.acknowledgment, operationMode_);
-    if (retCode == MSG_PROCESS_RES_REQUEST && operationMode_ == SPARK_MODE_AMP) {
-        handleAmpModeRequest();
-    }
-    if (retCode == MSG_PROCESS_RES_COMPLETE) {
-        handleAppModeResponse();
-    }
+    ByteVector pending;
+    ByteVector *frame = &blk;
+    while (true) {
+        const SparkSession::Input input = communication_.receive(*frame);
+        const MessageProcessStatus retCode = input.status;
+        if (retCode == MSG_PROCESS_RES_INVALID) {
+            Serial.println("Invalid Spark message frame");
+            return;
+        }
+        if (retCode == MSG_PROCESS_RES_COMPLETE || retCode == MSG_PROCESS_RES_REQUEST) {
+            statusObject.apply(communication_.event());
+        }
+        if (retCode == MSG_PROCESS_RES_COMPLETE && currentPresetRequestPending_ &&
+            statusObject.lastMessageType() == MSG_TYPE_PRESET &&
+            statusObject.lastMessageNum() == currentPresetRequestNumber_) {
+            currentPresetRequestPending_ = false;
+        }
+        communication_.sendAck(input.acknowledgment, operationMode_);
+        if (retCode == MSG_PROCESS_RES_REQUEST && operationMode_ == SPARK_MODE_AMP) {
+            handleAmpModeRequest();
+        }
+        if (retCode == MSG_PROCESS_RES_COMPLETE) {
+            handleAppModeResponse();
+        }
 
-    handleIncomingAck();
+        handleIncomingAck();
+        if (retCode != MSG_PROCESS_RES_COMPLETE && retCode != MSG_PROCESS_RES_REQUEST) return;
+        frame = &pending;
+    }
 }
 
 bool SparkDataControl::processAction() {
@@ -291,11 +323,24 @@ bool SparkDataControl::processAction() {
 }
 
 bool SparkDataControl::getCurrentPresetFromSpark() {
+    if (operationMode_ == SPARK_MODE_APP && processAction() &&
+        (currentPresetRequestPending_ || presetControl_.hardwareReadPending() ||
+         !communication_.outgoingIdle())) {
+        currentPresetRequestDeferred_ = true;
+        return true;
+    }
     int hwPreset = -1;
-    currentMsg = communication_.message().getCurrentPreset(communication_.nextMessageNumber(), hwPreset);
+    const byte number = communication_.nextMessageNumber();
+    currentMsg = communication_.message().getCurrentPreset(number, hwPreset);
     Serial.println("Getting current preset from Spark");
-
-    return triggerCommand(currentMsg);
+    if (!triggerCommand(currentMsg)) return false;
+    if (operationMode_ == SPARK_MODE_APP) {
+        currentPresetRequestDeferred_ = false;
+        currentPresetRequestPending_ = true;
+        currentPresetRequestNumber_ = number;
+        currentPresetRequestStarted_ = millis();
+    }
+    return true;
 }
 
 bool SparkDataControl::switchPreset(int pre, bool isInitial) {
@@ -523,39 +568,41 @@ void SparkDataControl::handleAppModeResponse() {
 }
 
 void SparkDataControl::handleIncomingAck() {
-    const AckData lastAck = communication_.takeAck();
-    const bool commandAck = communication_.acceptAck(lastAck);
-    const SparkAppResponseHandler::AckResult result =
-        SparkAppResponseHandler::handleAck(lastAck, commandAck, presetControl_);
-    if (result.confirmPreset) {
-        currentMsg = communication_.message().changeHardwarePreset(communication_.nextMessageNumber(), 128);
-        triggerCommand(currentMsg);
-        presetControl_.cancelPresetChange();
-        presetControl_.updateActiveWithPendingPreset();
-    }
-    if (result.requestCurrentPreset) getCurrentPresetFromSpark();
-    if (result.savePreset) {
-        presetControl_.writeCurrentPresetToFile();
-        Serial.println("OK");
-    }
-    if (result.checkLooper) {
-        byte looperCommand = 0;
-        if (communication_.takeLooperAck(lastAck.msgNum, looperCommand)) {
-            updateLooperCommand(looperCommand);
-            Serial.println(looperControl_.getLooperStatus().c_str());
-        } else {
-            Serial.println("Ignoring unmatched looper acknowledgment");
+    for (AckData lastAck = communication_.takeAck(); lastAck.cmd != 0;
+         lastAck = communication_.takeAck()) {
+        const bool commandAck = communication_.acceptAck(lastAck);
+        const SparkAppResponseHandler::AckResult result =
+            SparkAppResponseHandler::handleAck(lastAck, commandAck, presetControl_);
+        if (result.confirmPreset) {
+            currentMsg = communication_.message().changeHardwarePreset(communication_.nextMessageNumber(), 128);
+            triggerCommand(currentMsg);
+            presetControl_.cancelPresetChange();
+            presetControl_.updateActiveWithPendingPreset();
         }
+        if (result.requestCurrentPreset) getCurrentPresetFromSpark();
+        if (result.savePreset) {
+            presetControl_.writeCurrentPresetToFile();
+            Serial.println("OK");
+        }
+        if (result.checkLooper) {
+            byte looperCommand = 0;
+            if (communication_.takeLooperAck(lastAck.msgNum, looperCommand)) {
+                updateLooperCommand(looperCommand);
+                Serial.println(looperControl_.getLooperStatus().c_str());
+            } else {
+                Serial.println("Ignoring unmatched looper acknowledgment");
+            }
+        }
+        if (result.pump) sendNextRequest();
     }
-    if (result.pump) sendNextRequest();
 }
 
-void SparkDataControl::readHWPreset(int num) {
+bool SparkDataControl::readHWPreset(int num) {
 
     // in case HW presets are missing from the cache, they can be requested
     Serial.printf("Reading missing HW preset %d\n", num);
     currentMsg = communication_.message().getCurrentPreset(SparkCommunication::SPECIAL_MESSAGE_NUMBER, num);
-    triggerCommand(currentMsg);
+    return triggerCommand(currentMsg);
 }
 
 /////////////////////////////////////////////////////////
@@ -629,6 +676,9 @@ bool SparkDataControl::serviceIncoming() {
     const SparkCommunication::InputResult result = communication_.pollInput(incoming);
     if (result == SparkCommunication::RESET) {
         presetControl_.cancelPresetChange();
+        presetControl_.cancelHWRead();
+        currentPresetRequestPending_ = false;
+        currentPresetRequestDeferred_ = false;
         return true;
     }
     if (result == SparkCommunication::FRAME) {

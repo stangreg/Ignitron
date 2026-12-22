@@ -60,6 +60,8 @@ public:
         return waiting_ && static_cast<uint32_t>(now - waitingSince_) >= ACK_TIMEOUT_MS;
     }
 
+    bool empty() const { return commands_.empty(); }
+
     void clear() {
         commands_.clear();
         bytes_ = 0;

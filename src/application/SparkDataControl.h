@@ -62,7 +62,7 @@ public:
     bool getHWChecksums();
     bool getCurrentPreset(int num);
     bool getCurrentPresetFromSpark();
-    void readHWPreset(int num);
+    bool readHWPreset(int num);
 
     // Switch to a selected preset of the current bank
     bool switchPreset(int pre, bool isInitial);
@@ -179,6 +179,10 @@ private:
     SubMode subMode_ = SUB_MODE_PRESET;
 
     bool ampNameReceived_ = false;
+    bool currentPresetRequestPending_ = false;
+    bool currentPresetRequestDeferred_ = false;
+    byte currentPresetRequestNumber_ = 0;
+    uint32_t currentPresetRequestStarted_ = 0;
 
     // static LooperSetting *looperSetting_;
 

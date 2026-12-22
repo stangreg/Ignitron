@@ -78,7 +78,9 @@ public:
     // get a preset from saved presets
     Preset getPreset(int bank, int pre);
 
-    SparkPresetPoller::Action pollMissingHWPresets(uint32_t now, bool connected);
+    SparkPresetPoller::Action pollMissingHWPresets(uint32_t now, bool connected, bool canSend);
+    void cancelHWRead() { presetPoller.cancel(); }
+    bool hardwareReadPending() const { return presetPoller.waiting(); }
     void resetStatus();
     bool checkForUpdates(int operationMode);
     void validateChecksums(vector<byte> checksums);

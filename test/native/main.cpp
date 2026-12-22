@@ -300,13 +300,13 @@ static void testAcknowledgmentEncoding() {
     ByteVector intermediate = {0xF0, 0x01, 0x12, 0x00, 0x05, 0x01, 0xF7};
     check(processAndApply(reader, status, intermediate) == MSG_PROCESS_RES_COMPLETE,
           "an intermediate acknowledgment is recognized");
-    AckData ack = reader.getLastAckAndEmpty();
+    AckData ack = reader.takeAck();
     check(ack.msgNum == 0x12 && ack.cmd == 0x05 && ack.subcmd == 0x01,
           "intermediate acknowledgment metadata is retained");
     ByteVector finalAck = blocks[0].data;
     check(processAndApply(reader, status, finalAck) == MSG_PROCESS_RES_COMPLETE,
           "a final acknowledgment is recognized");
-    ack = reader.getLastAckAndEmpty();
+    ack = reader.takeAck();
     check(ack.msgNum == 0x12 && ack.cmd == 0x04 && ack.subcmd == 0x15,
           "final acknowledgment metadata is retained");
 
@@ -314,14 +314,14 @@ static void testAcknowledgmentEncoding() {
     check(reader.processBlock(finalAck) == MSG_PROCESS_RES_COMPLETE,
           "an acknowledgment can be pending before a disconnect");
     reader.clearMessageBuffer();
-    check(reader.getLastAckAndEmpty().cmd == 0,
+    check(reader.takeAck().cmd == 0,
           "clearing the reader discards an unconsumed acknowledgment");
 
     ByteVector ackFrame = protocolFrame(0x12, 0x04, 0x15, {});
     ByteVector malformed = protocolFrame(0x12, 0x03, 0x64, {3});
     ackFrame.insert(ackFrame.end(), malformed.begin(), malformed.end());
     check(reader.processBlock(ackFrame) == MSG_PROCESS_RES_INVALID &&
-              reader.getLastAckAndEmpty().cmd == 0,
+              reader.takeAck().cmd == 0,
           "an invalid later command discards acknowledgments from the same input");
 }
 
@@ -341,6 +341,58 @@ static void testPresetJson() {
           "preset pedals are decoded in order");
     check(preset.checksum == 0xD5 && preset.json == json,
           "the checksum and original JSON are retained");
+
+    SparkMessage backgroundEncoder;
+    ByteVector wire;
+    for (const CmdData &block : backgroundEncoder.changePreset(preset, DIR_FROM_SPARK, 0xEE)) {
+        wire.insert(wire.end(), block.data.begin() + 16, block.data.end());
+    }
+    vector<ByteVector> chunks;
+    ByteVector chunk;
+    for (byte value : wire) {
+        chunk.push_back(value);
+        if (value == 0xF7) {
+            chunks.push_back(chunk);
+            chunk.clear();
+        }
+    }
+    check(chunks.size() > 1 && chunk.empty(), "background fixture has complete preset chunks");
+    SparkStreamReader interleaved;
+    SparkStatus backgroundStatus;
+    ByteVector first = chunks.front();
+    ByteVector ackOne = protocolFrame(0x0E, 0x04, 0x38, {});
+    ByteVector ackTwo = protocolFrame(0x0F, 0x04, 0x38, {});
+    ByteVector info = protocolFrame(0x20, 0x03, 0x1A, {0x91, 0, 5, 0xC2});
+    first.insert(first.end(), ackOne.begin(), ackOne.end());
+    first.insert(first.end(), ackTwo.begin(), ackTwo.end());
+    first.insert(first.end(), info.begin(), info.end());
+    check(processAndApply(interleaved, backgroundStatus, first) == MSG_PROCESS_RES_COMPLETE,
+          "foreground acknowledgments are processed while a preset is incomplete");
+    check(interleaved.takeAck().msgNum == 0x0E && interleaved.takeAck().msgNum == 0x0F &&
+              interleaved.takeAck().cmd == 0,
+          "coalesced acknowledgments retain their own sequence numbers and order");
+    ByteVector empty;
+    check(processAndApply(interleaved, backgroundStatus, empty) == MSG_PROCESS_RES_COMPLETE &&
+              backgroundStatus.lastMessageType() == MSG_TYPE_PRESET_INFO &&
+              interleaved.getJson().find("\"Entry 1 preset number\": 5") != string::npos,
+          "other messages are decoded while a preset response is incomplete");
+    for (size_t i = 1; i < chunks.size(); ++i) {
+        const MessageProcessStatus result = processAndApply(interleaved, backgroundStatus, chunks[i]);
+        check(result == (i + 1 == chunks.size() ? MSG_PROCESS_RES_COMPLETE : MSG_PROCESS_RES_INCOMPLETE),
+              "the preset continues assembling after interleaved acknowledgments");
+    }
+    check(backgroundStatus.lastMessageType() == MSG_TYPE_PRESET &&
+              backgroundStatus.lastMessageNum() == 0xEE && backgroundStatus.currentPreset().name == preset.name,
+          "the background preset retains its own sequence and decoded content");
+
+    SparkStreamReader coalesced;
+    SparkStatus coalescedStatus;
+    wire.insert(wire.end(), ackOne.begin(), ackOne.end());
+    check(processAndApply(coalesced, coalescedStatus, wire) == MSG_PROCESS_RES_COMPLETE &&
+              coalesced.takeAck().msgNum == 0x0E &&
+              processAndApply(coalesced, coalescedStatus, empty) == MSG_PROCESS_RES_COMPLETE &&
+              coalescedStatus.lastMessageNum() == 0xEE,
+          "a complete preset followed by an acknowledgment retains both message numbers");
 
     for (MessageDirection direction : {DIR_TO_SPARK, DIR_FROM_SPARK}) {
         SparkStatus decodedStatus;
@@ -513,29 +565,75 @@ static void testLooperCommandSequencing() {
 
 static void testPresetPolling() {
     SparkPresetPoller poller;
-    auto missing = [](int preset) { return preset == 1 || preset == 3; };
-    check(poller.tick(3000, true, true, 4, missing).type == SparkPresetPoller::NONE,
+    bool missingPresets[] = {false, true, false, true, false};
+    auto missing = [&missingPresets](int preset) { return missingPresets[preset]; };
+    check(poller.tick(3000, true, true, 4, true, missing).type == SparkPresetPoller::NONE,
           "preset polling waits for the configured interval");
-    SparkPresetPoller::Action action = poller.tick(3001, true, true, 4, missing);
+    check(poller.tick(3001, true, true, 4, false, missing).type == SparkPresetPoller::NONE,
+          "background polling does not queue a request behind an active command");
+    SparkPresetPoller::Action action = poller.tick(3002, true, true, 4, true, missing);
     check(action.type == SparkPresetPoller::REQUEST_HARDWARE && action.preset == 1,
           "the first missing hardware preset is requested");
-    check(poller.tick(3500, true, true, 4, missing).type == SparkPresetPoller::NONE,
-          "hardware preset requests are paced without blocking");
-    action = poller.tick(3501, true, true, 4, missing);
+    check(poller.tick(6000, true, true, 4, true, missing).type == SparkPresetPoller::NONE,
+          "no other hardware preset is requested while a response is pending");
+    missingPresets[1] = false;
+    check(poller.tick(6100, true, true, 4, true, missing).type == SparkPresetPoller::NONE &&
+             poller.tick(7099, true, true, 4, true, missing).type == SparkPresetPoller::NONE,
+          "a completed request starts a non-blocking one-second cooldown");
+    check(poller.tick(7100, true, true, 4, false, missing).type == SparkPresetPoller::NONE,
+          "a pending foreground command delays the next hardware request");
+    action = poller.tick(7100, true, true, 4, true, missing);
     check(action.type == SparkPresetPoller::REQUEST_HARDWARE && action.preset == 3,
           "the next missing hardware preset is requested");
-    action = poller.tick(4001, true, true, 4, missing);
+    check(poller.tick(12099, true, true, 4, true, missing).type == SparkPresetPoller::NONE,
+          "a missing response is given five seconds before timing out");
+    action = poller.tick(12100, true, true, 4, true, missing);
+    check(action.type == SparkPresetPoller::TIMED_OUT && action.preset == 3,
+          "a missing response is reported without disconnecting");
+    check(poller.tick(13099, true, true, 4, true, missing).type == SparkPresetPoller::NONE,
+          "timed-out requests also have a one-second cooldown");
+    action = poller.tick(13100, true, true, 4, true, missing);
     check(action.type == SparkPresetPoller::COMPLETE && !action.allAvailable,
           "a polling pass reports missing presets");
-    auto present = [](int) { return false; };
-    action = poller.tick(6002, true, true, 4, present);
+    action = poller.tick(13101, true, true, 4, true, missing);
+    check(action.type == SparkPresetPoller::REQUEST_HARDWARE && action.preset == 3,
+          "a later polling pass retries the timed-out preset");
+    missingPresets[3] = false;
+    poller.tick(13102, true, true, 4, true, missing);
+    poller.tick(14102, true, true, 4, true, missing);
+    action = poller.tick(16102, true, true, 4, true, missing);
     check(action.type == SparkPresetPoller::COMPLETE && action.allAvailable,
           "a later polling pass reports all presets present");
-    action = poller.tick(9003, true, false, 4, present);
+    action = poller.tick(19103, true, false, 4, true, missing);
     check(action.type == SparkPresetPoller::REQUEST_CURRENT,
           "the current preset is requested before hardware presets");
-    check(poller.tick(12004, false, true, 4, missing).type == SparkPresetPoller::NONE,
+    check(poller.tick(22104, false, true, 4, true, missing).type == SparkPresetPoller::NONE,
           "polling does not request presets while disconnected");
+
+    SparkPresetPoller wraparound;
+    missingPresets[1] = true;
+    check(wraparound.tick(0xFFFFFF00, true, true, 4, true, missing).type ==
+             SparkPresetPoller::REQUEST_HARDWARE,
+          "hardware polling starts before the clock wraps");
+    missingPresets[1] = false;
+    check(wraparound.tick(0xFFFFFF10, true, true, 4, true, missing).type ==
+             SparkPresetPoller::NONE &&
+             wraparound.tick(0x000002F7, true, true, 4, true, missing).type ==
+                 SparkPresetPoller::NONE &&
+             wraparound.tick(0x000002F8, true, true, 4, true, missing).type ==
+                 SparkPresetPoller::COMPLETE,
+          "the cooldown remains correct when millis wraps");
+
+    SparkPresetPoller reconnect;
+    missingPresets[1] = true;
+    check(reconnect.tick(3001, true, true, 4, true, missing).type ==
+              SparkPresetPoller::REQUEST_HARDWARE,
+          "a hardware request can be pending before disconnect");
+    check(reconnect.tick(3002, false, true, 4, true, missing).type ==
+              SparkPresetPoller::NONE &&
+              reconnect.tick(6002, true, true, 4, true, missing).type ==
+                 SparkPresetPoller::REQUEST_HARDWARE,
+          "reconnection cancels the old request and retries the missing preset");
 }
 
 static void testInputQueue() {
@@ -754,6 +852,223 @@ public:
 private:
     SparkInputQueue queue;
 };
+
+static void testBackgroundHardwareReads() {
+    std::ifstream input("data/DookieSoundGreenDay.json");
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    JsonDocument document;
+    check(!deserializeJson(document, contents.str()), "background polling preset fixture parses");
+    Preset preset = SparkPresetJson::decode(document, contents.str());
+    SparkMessage encoder;
+    const ByteVector firstRequest = encoder.getCurrentPreset(0xEE, 1)[0].data;
+    const ByteVector secondRequest = encoder.getCurrentPreset(0xEE, 2)[0].data;
+
+    for (bool foregroundBusy : {false, true}) {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = contents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
+            app.processSparkData(block.data);
+        }
+
+        vector<CmdData> outgoingPreset;
+        byte sequence = 0;
+        if (foregroundBusy) {
+            check(app.changePreset(preset), "foreground preset change starts before background polling");
+            sequence = transport.sent.back()[18];
+            outgoingPreset = encoder.changePreset(preset, DIR_TO_SPARK, sequence);
+        }
+        nativeMillis = 3001;
+        app.checkForUpdates();
+        if (foregroundBusy) {
+            check(std::count(transport.sent.begin(), transport.sent.end(), firstRequest) == 0,
+                  "hardware requests are not queued behind an ongoing preset change");
+            for (size_t block = 1; block < outgoingPreset.size(); ++block) {
+                ByteVector ack = protocolFrame(sequence, 0x05, 0x01, {});
+                app.processSparkData(ack);
+            }
+            ByteVector ack = protocolFrame(sequence, 0x04, 0x01, {});
+            app.processSparkData(ack);
+            nativeMillis = 3002;
+            app.checkForUpdates();
+        }
+        check(std::count(transport.sent.begin(), transport.sent.end(), firstRequest) == 1,
+              "the first missing hardware preset is sent once");
+
+        nativeMillis = 4001;
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(), secondRequest) == 0,
+              "the next hardware request waits for the first response");
+        const size_t sentBeforeForeground = transport.sent.size();
+        check(app.getFirmwareVersion() && transport.sent.size() == sentBeforeForeground + 1 &&
+                  nativeMillis == 4001,
+              "normal commands continue immediately while a hardware response is pending");
+        const size_t sentBeforeCurrent = transport.sent.size();
+        check(app.getCurrentPresetFromSpark() && transport.sent.size() == sentBeforeCurrent,
+              "a foreground preset query waits for the background preset response");
+
+        preset.presetNumber = 0;
+        vector<CmdData> response = encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE);
+        ByteVector info = protocolFrame(0x20, 0x03, 0x1A, {0x91, 0, 5, 0xC2});
+        ByteVector ack = protocolFrame(0x66, 0x05, 0x01, {});
+        response.back().data.insert(response.back().data.end(), info.begin(), info.end());
+        response.back().data.insert(response.back().data.end(), ack.begin(), ack.end());
+        std::string serialOutput;
+        nativeSerialOutput = &serialOutput;
+        for (CmdData &block : response) {
+            app.processSparkData(block.data);
+        }
+        nativeSerialOutput = nullptr;
+        check(serialOutput.find("\"Entry 1 preset number\": 5") != string::npos,
+              "coalesced preset-information messages are still logged during a hardware read");
+        app.checkForUpdates();
+        check(storage.exists("/HW1_.json"), "the received hardware preset is saved using an absolute path");
+        check(transport.sent.size() == sentBeforeCurrent + 1,
+              "the deferred foreground preset query is sent as soon as the background read finishes");
+        const byte foregroundNumber = transport.sent.back()[18];
+        check(transport.sent.back() == encoder.getCurrentPreset(foregroundNumber, -1)[0].data,
+              "the deferred request asks for the current preset");
+        preset.presetNumber = 127;
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, foregroundNumber)) {
+            app.processSparkData(block.data);
+        }
+        nativeMillis = 5000;
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(), secondRequest) == 0,
+              "the next request waits for the complete cooldown");
+        nativeMillis = 5001;
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(), secondRequest) == 1,
+              "the next missing hardware preset is requested after the cooldown");
+    }
+    {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = contents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
+            app.processSparkData(block.data);
+        }
+        check(app.getCurrentPresetFromSpark(), "foreground current preset request starts");
+        const byte foregroundNumber = transport.sent.back()[18];
+        nativeMillis = 3001;
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(), firstRequest) == 0,
+              "background polling waits for an outstanding current preset response");
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, foregroundNumber)) {
+            app.processSparkData(block.data);
+        }
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(), firstRequest) == 1,
+              "background polling resumes when the current preset response arrives");
+        const size_t beforeSwitch = transport.sent.size();
+        check(app.changeHWPreset(2) && transport.sent.size() == beforeSwitch + 1,
+              "a user hardware preset change is sent immediately during a background read");
+        const byte switchNumber = transport.sent.back()[18];
+        preset.presetNumber = 0;
+        vector<CmdData> background = encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE);
+        ByteVector backgroundWire;
+        for (const CmdData &block : background) {
+            backgroundWire.insert(backgroundWire.end(), block.data.begin() + 16, block.data.end());
+        }
+        ByteVector switchAck = protocolFrame(switchNumber, 0x04, 0x38, {});
+        auto firstEnd = std::find(backgroundWire.begin(), backgroundWire.end(), 0xF7);
+        check(firstEnd != backgroundWire.end(), "background response has a first complete chunk");
+        ByteVector firstBlock(backgroundWire.begin(), firstEnd + 1);
+        ByteVector remaining(firstEnd + 1, backgroundWire.end());
+        firstBlock.insert(firstBlock.end(), switchAck.begin(), switchAck.end());
+        app.processSparkData(firstBlock);
+        check(transport.sent.size() == beforeSwitch + 1,
+              "the switch acknowledgment does not start a competing current-preset read");
+        app.processSparkData(remaining);
+        app.checkForUpdates();
+        check(transport.sent.size() == beforeSwitch + 2,
+              "the switch's current-preset read starts after the background response");
+    }
+    {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = contents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
+            app.processSparkData(block.data);
+        }
+        nativeMillis = 3001;
+        app.checkForUpdates();
+        vector<CmdData> partial = encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE);
+        ByteVector first(partial.front().data.begin() + 16, partial.front().data.end());
+        auto end = std::find(first.begin(), first.end(), 0xF7);
+        check(end != first.end(), "timed-out response has a first preset chunk");
+        first.erase(end + 1, first.end());
+        app.processSparkData(first);
+        nativeMillis = 8001;
+        app.checkForUpdates();
+        nativeMillis = 9001;
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(), secondRequest) == 1,
+              "the next background read follows a timed-out incomplete response");
+        preset.presetNumber = 1;
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE)) {
+            app.processSparkData(block.data);
+        }
+        check(storage.exists("/HW2_.json"),
+              "a timed-out partial response cannot corrupt the next preset response");
+    }
+    {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = contents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        preset.presetNumber = 0;
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
+            app.processSparkData(block.data);
+        }
+        check(app.getCurrentPresetFromSpark(), "current preset request starts before timeout test");
+        const byte foregroundNumber = transport.sent.back()[18];
+        vector<CmdData> partial = encoder.changePreset(preset, DIR_FROM_SPARK, foregroundNumber);
+        ByteVector first(partial.front().data.begin() + 16, partial.front().data.end());
+        auto end = std::find(first.begin(), first.end(), 0xF7);
+        check(end != first.end(), "foreground timeout fixture has a first preset chunk");
+        first.erase(end + 1, first.end());
+        app.processSparkData(first);
+        nativeMillis = SparkPresetPoller::RESPONSE_TIMEOUT_MS;
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(), firstRequest) == 1,
+              "background reads resume after a foreground preset timeout");
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE)) {
+            app.processSparkData(block.data);
+        }
+        check(storage.exists("/HW1_.json"),
+              "a timed-out foreground fragment cannot corrupt the background response");
+    }
+    nativeMillis = 0;
+}
 
 #if defined(ENABLE_BATTERY_STATUS_INDICATOR) && BATTERY_TYPE == BATTERY_TYPE_AMP
 static void testBatteryMonitor() {
@@ -1062,9 +1377,9 @@ static void testPresetControlActions() {
     SparkPresetControl pollControl(status, storage);
     pollControl.init(SPARK_MODE_APP);
     nativeMillis = 3001;
-    SparkPresetPoller::Action poll = pollControl.pollMissingHWPresets(nativeMillis, false);
+    SparkPresetPoller::Action poll = pollControl.pollMissingHWPresets(nativeMillis, false, true);
     check(poll.type == SparkPresetPoller::NONE, "disconnected polling does not request presets");
-    poll = pollControl.pollMissingHWPresets(nativeMillis, true);
+    poll = pollControl.pollMissingHWPresets(nativeMillis, true, true);
     check(poll.type == SparkPresetPoller::REQUEST_CURRENT,
           "preset polling returns an intent without sending a command");
     nativeMillis = 0;
@@ -1290,6 +1605,11 @@ static void testPresetStorage() {
     Preset old = builder.getPreset(1, 1);
     check(!old.isEmpty && old.name == "Dookie Sound - Green Day",
           "the real preset builder loads JSON through the storage seam");
+    storage.failWritePath = "/HW1_AMP1.json";
+    storage.failures = 1;
+    builder.insertHWPreset(0, old);
+    check(builder.isHWPresetMissing(1),
+          "a failed hardware cache write leaves the preset missing for retry");
     builder.insertHWPreset(0, old);
     check(storage.exists("/HW1_AMP1.json"), "hardware preset cache uses the injected amp serial");
     ampSerial = "AMP2";
@@ -1302,6 +1622,9 @@ static void testPresetStorage() {
     copy.uuid = "new-uuid";
     check(builder.storePreset(copy, 1, 1) == STORE_PRESET_OK,
           "a preset can be inserted before a commented list entry");
+    check(storage.files["/PresetList.txt"].find("DookieSoundGreenDay.json\n") != string::npos &&
+              storage.files["/PresetList.txt"].find("/DookieSoundGreenDay.json") == string::npos,
+          "preset lists retain relative names while files use absolute storage paths");
     check(builder.getBankPresetNumFromUUID("new-uuid") == std::make_pair(1, 1) &&
           builder.getBankPresetNumFromUUID("old-uuid") == std::make_pair(1, 2),
           "insertions retain UUID order");
@@ -1360,6 +1683,13 @@ static void testPresetStorage() {
     check(legacy.files["/PresetListUUIDs.txt"].find('\n') ==
               legacy.files["/PresetListUUIDs.txt"].rfind('\n'),
           "generating a legacy UUID list does not duplicate padded bank entries");
+
+    MemoryPresetStorage names;
+    SparkPresetRepository nameBuilder(names, ampSerial);
+    check(nameBuilder.processFilename("tone", old) == "tone.json" &&
+              nameBuilder.processFilename("tone", old) == "tone1.json" &&
+              names.exists("/tone.json") && names.exists("/tone1.json"),
+          "duplicate preset names remain relative while both files use absolute storage paths");
 }
 
 static void testCommandQueue() {
@@ -1442,7 +1772,7 @@ static void testSession() {
     ByteVector ackFrame = protocolFrame(first.msgNum, 0x05, 0x01, {});
     check(session.receive(ackFrame).status == MSG_PROCESS_RES_COMPLETE,
           "the session decodes an intermediate acknowledgment");
-    AckData ack = session.reader().getLastAckAndEmpty();
+    AckData ack = session.reader().takeAck();
     check(session.acceptAck(ack) && session.pump(101, send, dropped) &&
               sent == (ByteVector{1, 2}),
           "a matching acknowledgment releases the next block");
@@ -1605,6 +1935,7 @@ int main() {
     testPresetStorage();
     testNeoPresetChecksum();
     testPresetControlActions();
+    testBackgroundHardwareReads();
     testAmpResponder();
     testPresentation();
     testLedController();

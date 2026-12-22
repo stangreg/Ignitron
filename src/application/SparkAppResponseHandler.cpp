@@ -37,7 +37,10 @@ SparkAppResponseHandler::Result SparkAppResponseHandler::handle(
         }
         case MSG_TYPE_PRESET:
             presets.updateFromSparkResponsePreset(number == specialMessageNumber);
+            printMessage = number != specialMessageNumber;
+#if defined(DEBUG_VERBOSE_PRESET_DATA)
             printMessage = true;
+#endif
             break;
         case MSG_TYPE_FX_ONOFF:
             presets.toggleFX(status.currentEffect());

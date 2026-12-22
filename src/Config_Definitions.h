@@ -14,6 +14,7 @@
 using namespace std;
 
 #define DEBUG
+// Define DEBUG_VERBOSE_PRESET_DATA to log complete preset frames and background preset JSON.
 #ifdef DEBUG
 #define DEBUG_PRINT(...) Serial.print(__VA_ARGS__)
 #define DEBUG_PRINTLN(x) Serial.println(x)

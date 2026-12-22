@@ -737,14 +737,13 @@ boolean SparkStreamReader::structureData(bool processHeader) {
         if (chunk.size() < 7 || chunk[0] != 0xF0 || chunk[1] != 0x01) {
             return false;
         }
-        event_.number_ = chunk[2];
-        event_.fields_ |= SparkProtocolEvent::MESSAGE_NUMBER;
         byte thisCmd = chunk[4];
         byte thisSubCmd = chunk[5];
         ByteVector data7bit = {};
         data7bit.assign(chunk.begin() + 6, chunk.end() - 1);
 
         CmdData currData;
+        currData.msgNum = chunk[2];
         currData.cmd = thisCmd;
         currData.subcmd = thisSubCmd;
         currData.data = convertDataTo8bit(data7bit);
@@ -771,7 +770,7 @@ boolean SparkStreamReader::structureData(bool processHeader) {
                 expectedChunk = 0;
             }
         } else {
-            if (expectedChunk != 0) return false;
+            if (expectedChunk != 0 && thisCmd != 0x04 && thisCmd != 0x05) return false;
             message.push_back(currData);
         }
     }
@@ -990,72 +989,40 @@ tuple<bool, byte, byte> SparkStreamReader::needsAck(const ByteVector &blk) {
     return tuple<bool, byte, byte>(false, 0, 0);
 }
 
-AckData SparkStreamReader::getLastAckAndEmpty() {
+AckData SparkStreamReader::takeAck() {
     AckData lastAck;
     if (!event_.acknowledgments_.empty()) {
-        lastAck = event_.acknowledgments_.back();
-        event_.acknowledgments_.clear();
+        lastAck = event_.acknowledgments_.front();
+        event_.acknowledgments_.erase(event_.acknowledgments_.begin());
     }
     return lastAck;
 }
 
-void SparkStreamReader::preProcessBlock(ByteVector &blk) {
+void SparkStreamReader::preProcessBlock(const ByteVector &blk) {
 
     // Special behavior: When receiving messages from Spark APP, blocks might be split into two.
     // This will reassemble the block by appending to the previous one.
 
     // Iterate through block and split into F001/F7 chunks into response.
 
-    // If nothing in response yet or if last read byte was a F7, add block
-    if (response.size() == 0 || lastReadByte == endMarker) {
+    // A new response must begin with a Spark frame.
+    if (response.empty()) {
         if (blockIsStarted(blk)) {
-            response.push_back(blk);
-            lastReadByte = blk.back();
+            lastReadByte = endMarker;
         } else {
             DEBUG_PRINTLN("Incomplete fragment found, ignoring.");
+            return;
         }
-        return;
     }
 
-    ByteVector segment = {};
-    ByteVector currentChunk = {};
-
-    // Search blk for each occurrence of F7 and append to response
-    while (!blk.empty()) {
-        auto it = find(blk.begin(), blk.end(), endMarker);
-        if (it == blk.end()) {
-            break;
-        }
-        segment.assign(blk.begin(), it + 1);
-        blk.erase(blk.begin(), it + 1);
-        if (lastReadByte != endMarker) {
-            currentChunk = response.back();
-            currentChunk.insert(currentChunk.end(), segment.begin(), segment.end());
-            response.pop_back();
-            response.push_back(currentChunk);
-            currentChunk = {};
-        } else {
-            response.push_back(segment);
-        }
-        lastReadByte = response.back().back();
-    }
-    // If a remainder is left in blk, append to previous block
-    if (blk.size() > 0) {
-
-        if (lastReadByte != endMarker) {
-            currentChunk = response.back();
-            currentChunk.insert(currentChunk.end(), blk.begin(), blk.end());
-            response.pop_back();
-            response.push_back(currentChunk);
-            currentChunk = {};
-        } else {
-            response.push_back(blk);
-        }
-        lastReadByte = response.back().back();
+    for (byte value : blk) {
+        if (lastReadByte == endMarker) response.emplace_back();
+        response.back().push_back(value);
+        lastReadByte = value;
     }
 }
 
-bool SparkStreamReader::blockIsStarted(ByteVector &blk) {
+bool SparkStreamReader::blockIsStarted(const ByteVector &blk) {
     if (blk.size() < 2)
         return false;
     bool newStart = (blk[0] == 0xF0 && blk[1] == 0x01);
@@ -1079,7 +1046,7 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
     // 2. Build command (response) vector by splitting blocks into F001...F7 blocks
 
     // Remove 01FE header
-    if (blk.empty()) {
+    if (blk.empty() && response.empty()) {
         return retValue;
     }
 
@@ -1106,7 +1073,7 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
     // FROM HERE NO HEADER IS PRESENT ANYMORE and blk should start with F001 (after preprocessing)
 
     // Cut blk into chunks and append to response
-    preProcessBlock(blk);
+    if (!blk.empty()) preProcessBlock(blk);
 
     if (response.size() > SparkProtocolLimits::MAX_BUFFERED_CHUNKS) {
         clearMessageBuffer();
@@ -1114,6 +1081,50 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
     }
     if (response.size() == 0) {
         return retValue;
+    }
+
+    // Other messages must not wait behind a preset response.
+    bool hasPreset = false;
+    bool presetIncomplete = false;
+    for (const auto &chunk : response) {
+        if (!isValidBlockWithoutHeader(chunk) || chunk.size() < 10 ||
+            (chunk[4] != 0x01 && chunk[4] != 0x03) || chunk[5] != 0x01) continue;
+        hasPreset = true;
+        presetIncomplete = chunk[8] + 1 != chunk[7];
+    }
+    if (hasPreset) {
+        vector<ByteVector> separate;
+        bool acknowledgments = false;
+        for (auto it = response.begin(); it != response.end();) {
+            if (!isValidBlockWithoutHeader(*it)) {
+                ++it;
+                continue;
+            }
+            const bool preset = ((*it)[4] == 0x01 || (*it)[4] == 0x03) && (*it)[5] == 0x01;
+            const bool ack = (*it)[4] == 0x04 || (*it)[4] == 0x05;
+            if (!preset && (separate.empty() || (acknowledgments && ack))) {
+                acknowledgments = ack;
+                separate.push_back(std::move(*it));
+                it = response.erase(it);
+                if (!ack) break;
+            } else {
+                ++it;
+            }
+        }
+        if (!separate.empty()) {
+            event_.clear();
+            setMessage(separate);
+            readMessage(false);
+            if (parseError_) {
+                clearMessageBuffer();
+                return MSG_PROCESS_RES_INVALID;
+            }
+            lastReadByte = response.empty() ? 0 : response.back().back();
+            return separate.front()[4] == 0x02 ? MSG_PROCESS_RES_REQUEST : MSG_PROCESS_RES_COMPLETE;
+        }
+    }
+    if (presetIncomplete) {
+        return MSG_PROCESS_RES_INCOMPLETE;
     }
 
     // Check if last block is final and which command
@@ -1152,10 +1163,22 @@ MessageProcessStatus SparkStreamReader::processBlock(ByteVector &blk) {
         msgLastBlock = false;
         event_.clear();
         setMessage(response);
-        DEBUG_PRINT("Message received: ");
-        for (auto chunk : response) {
-            DEBUG_PRINTVECTOR(chunk);
-            DEBUG_PRINTLN();
+        bool presetMessage = false;
+        for (const auto &chunk : response) {
+            if (chunk.size() >= 6 && chunk[4] == 0x03 && chunk[5] == 0x01)
+                presetMessage = true;
+        }
+#if defined(DEBUG_VERBOSE_PRESET_DATA)
+        presetMessage = false;
+#endif
+        if (presetMessage) {
+            DEBUG_PRINTLN("Received preset response.");
+        } else {
+            DEBUG_PRINT("Message received: ");
+            for (const auto &chunk : response) {
+                DEBUG_PRINTVECTOR(chunk);
+                DEBUG_PRINTLN();
+            }
         }
 
         readMessage(false);
@@ -1186,10 +1209,21 @@ void SparkStreamReader::interpretData() {
         int thisSubCmd = msgData.subcmd;
         ByteVector thisData = msgData.data;
 
+        event_.number_ = msgData.msgNum;
+        if (thisCmd != 0x04 && thisCmd != 0x05) {
+            event_.fields_ |= SparkProtocolEvent::MESSAGE_NUMBER;
+        }
         setInterpreter(thisData);
         runInterpreter(thisCmd, thisSubCmd);
         if (parseError_) return;
     }
+    for (auto it = message.rbegin(); it != message.rend(); ++it) {
+        if (it->cmd != 0x04 && it->cmd != 0x05) {
+            event_.number_ = it->msgNum;
+            return;
+        }
+    }
+    if (!message.empty()) event_.fields_ |= SparkProtocolEvent::MESSAGE_NUMBER;
     // message.clear();
 }
 

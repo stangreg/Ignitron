@@ -133,6 +133,19 @@ multi-block acknowledgment timeout disconnects the Spark peer to resynchronize.
 A failed command write discards pending outgoing work without forcing a
 disconnect. These limits and timeout require validation with real devices.
 
+Missing hardware presets are read cooperatively in APP mode: only one background
+request is outstanding, followed by a one-second pause after its response or
+five-second timeout. Background reads wait for a current-preset response; a
+current-preset query requested during a background read is deferred until that
+read completes or times out. User commands continue during the wait, and
+interleaved acknowledgments are processed without waiting for the preset.
+Preset decoding and filesystem writes still run on the main loop.
+
+Preset frame logs and background preset logs are concise by default to avoid
+excessive serial output. Define `DEBUG_VERBOSE_PRESET_DATA` in
+`Config_Definitions.h` to include raw preset frames and decoded background
+preset JSON when diagnosing protocol issues.
+
 In APP mode, BLE connection and notification setup run in a temporary FreeRTOS
 task so button and display updates can continue while connecting. Incoming
 notifications are queued until setup completes; subscription failure causes a

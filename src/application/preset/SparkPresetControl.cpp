@@ -36,10 +36,10 @@ Preset SparkPresetControl::getPreset(int bank, int pre) {
     return presetRepository.getPreset(bank, pre);
 }
 
-SparkPresetPoller::Action SparkPresetControl::pollMissingHWPresets(uint32_t now, bool connected) {
+SparkPresetPoller::Action SparkPresetControl::pollMissingHWPresets(uint32_t now, bool connected, bool canSend) {
     const SparkPresetPoller::Action action = presetPoller.tick(
         now, connected, !selection_.activePreset_.isEmpty,
-        presetRepository.numberOfHWPresets(),
+        presetRepository.numberOfHWPresets(), canSend,
         [this](int preset) { return presetRepository.isHWPresetMissing(preset); });
     if (action.type == SparkPresetPoller::COMPLETE) {
         allHWPresetsAvailable_ = action.allAvailable;
@@ -240,10 +240,10 @@ bool SparkPresetControl::updateFromSparkResponseHWPreset(int presetNum) {
 }
 
 void SparkPresetControl::toggleFX(Pedal receivedEffect) {
-    DEBUG_PRINTF("Received FX: %s, Status: %s\n", receivedEffect.name, receivedEffect.isOn ? "on" : "off");
+    DEBUG_PRINTF("Received FX: %s, Status: %s\n", receivedEffect.name.c_str(), receivedEffect.isOn ? "on" : "off");
     for (Pedal &pdl : selection_.activePreset_.pedals) {
         if (pdl.name == receivedEffect.name) {
-            DEBUG_PRINTF("activePreset before: %s, Status: %s\n", pdl.name, pdl.isOn ? "on" : "off");
+            DEBUG_PRINTF("activePreset before: %s, Status: %s\n", pdl.name.c_str(), pdl.isOn ? "on" : "off");
         }
     }
     for (Pedal &pdl : selection_.activePreset_.pedals) {
@@ -253,7 +253,7 @@ void SparkPresetControl::toggleFX(Pedal receivedEffect) {
     }
     for (Pedal &pdl : selection_.activePreset_.pedals) {
         if (pdl.name == receivedEffect.name) {
-            DEBUG_PRINTF("activePreset after: %s, Status: %s\n", pdl.name, pdl.isOn ? "on" : "off");
+            DEBUG_PRINTF("activePreset after: %s, Status: %s\n", pdl.name.c_str(), pdl.isOn ? "on" : "off");
         }
     }
     updatePendingWithActive();

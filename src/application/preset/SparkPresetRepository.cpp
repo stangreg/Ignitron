@@ -428,17 +428,19 @@ void SparkPresetRepository::insertHWPreset(int number, const Preset &preset) {
         Serial.println("ERROR: HW Preset not inserted, preset number out of bounds.");
         return;
     }
-    hwPresets.at(number) = preset;
     string filename = "HW" + to_string(number + 1) + "_" + ampSerialNumber_;
-    processFilename(filename, preset, true);
+    if (processFilename(filename, preset, true).empty()) {
+        Serial.printf("Failed to cache HW preset %d; will retry.\n", number + 1);
+        return;
+    }
+    hwPresets.at(number) = preset;
     string uuid = preset.uuid;
     updatePresetListUUID(0, number + 1, uuid);
 }
 
 string SparkPresetRepository::processFilename(string filename, const Preset &preset, bool overwrite) {
 
-    Serial.println("Saving preset:");
-    Serial.println(preset.json.c_str());
+    Serial.printf("Saving preset: %s\n", filename.c_str());
     string presetNameWithPath;
     // remove any blanks from the name for a new filename
 
@@ -452,18 +454,20 @@ string SparkPresetRepository::processFilename(string filename, const Preset &pre
     const int nameLength = filename.length();
     filename.resize(min(24, nameLength));
 
-    //string presetFileName = "/" + filename + ".json";
     string presetFileName = filename + ".json";
+    auto storagePath = [](const string &name) {
+        return !name.empty() && name[0] == '/' ? name : "/" + name;
+    };
     unsigned int counter = 0;
-    Serial.printf("Store preset with filename %s\n", presetFileName.c_str());
+    Serial.printf("Store preset with filename %s\n", storagePath(presetFileName).c_str());
     if (!overwrite) {
-        while (storage_.exists(presetFileName)) {
+        while (storage_.exists(storagePath(presetFileName))) {
             counter++;
             Serial.printf("ERROR: File '%s' already exists! Saving as copy.\n", presetFileName.c_str());
-            presetFileName = "/" + filename + to_string(counter) + ".json";
+            presetFileName = filename + to_string(counter) + ".json";
         }
     }
-    if (!storage_.write(presetFileName, preset.json)) {
+    if (!storage_.write(storagePath(presetFileName), preset.json)) {
         Serial.printf("Failed to save preset to %s.\n", presetFileName.c_str());
         return "";
     }

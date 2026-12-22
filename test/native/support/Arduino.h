@@ -21,11 +21,13 @@ extern std::string *nativeSerialOutput;
 
 struct NativeSerial {
     void print(const char *text) { std::fputs(text, stderr); }
+    void print(byte value) { std::fprintf(stderr, "%u", value); }
     void println(const char *text) {
         if (nativeSerialOutput) *nativeSerialOutput += std::string(text) + "\n";
         std::fprintf(stderr, "%s\n", text);
     }
     void println() { std::fputc('\n', stderr); }
+    void println(byte value) { std::fprintf(stderr, "%u\n", value); }
     template <typename... Args>
     void printf(const char *format, Args... args) { std::fprintf(stderr, format, args...); }
 };

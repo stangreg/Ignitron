@@ -21,6 +21,7 @@ public:
     bool enqueue(const vector<CmdData> &command, byte reservedNumber);
     bool acceptAck(const AckData &ack) { return commands_.acceptAck(ack); }
     bool timedOut(uint32_t now) const { return commands_.timedOut(now); }
+    bool outgoingIdle() const { return commands_.empty(); }
     bool takeLooperAck(byte number, byte &command);
     void clearOutgoing();
     void clearInputAndOutgoing();
