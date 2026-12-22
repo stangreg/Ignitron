@@ -9,11 +9,11 @@
 #include <NimBLEDevice.h>
 #include <atomic>
 
-class SparkBLEClient : public NimBLEAdvertisedDeviceCallbacks,
+class SparkBLEClient : public NimBLEScanCallbacks,
                        public NimBLEClientCallbacks {
 public:
     ~SparkBLEClient();
-    void init(notify_callback callback);
+    void init(NimBLERemoteCharacteristic::notify_callback callback);
     void startScan();
     void stopScan();
     bool isScanning() const { return NimBLEDevice::getScan()->isScanning(); }
@@ -31,13 +31,13 @@ public:
     }
 
 private:
-    static void scanEndedCB(NimBLEScanResults results);
     static void connectionTask(void *context);
     bool connect();
     bool subscribe();
-    void onResult(NimBLEAdvertisedDevice *device) override;
+    void onResult(const NimBLEAdvertisedDevice *device) override;
+    void onScanEnd(const NimBLEScanResults &results, int reason) override;
     void onConnect(NimBLEClient *client) override;
-    void onDisconnect(NimBLEClient *client) override;
+    void onDisconnect(NimBLEClient *client, int reason) override;
 
     const string serviceUuid_ = "FFC0";
     const string writeUuid_ = "FFC1";
@@ -50,7 +50,7 @@ private:
     std::atomic<bool> ampNameRequestPending_{false};
     std::atomic<bool> scanRestartPending_{false};
     SparkConnectionAttempt connectionAttempt_;
-    notify_callback notifyCB_ = nullptr;
+    NimBLERemoteCharacteristic::notify_callback notifyCB_ = nullptr;
     const uint32_t scanTime_ = 0;
     int bleMaxMsgSize_ = 0x64;
 };
@@ -67,11 +67,11 @@ public:
     void disconnect();
 
 private:
-    void onWrite(NimBLECharacteristic *characteristic) override;
+    void onWrite(NimBLECharacteristic *characteristic, NimBLEConnInfo &connInfo) override;
     void onSubscribe(NimBLECharacteristic *characteristic,
-                     ble_gap_conn_desc *desc, uint16_t subValue) override;
-    void onConnect(NimBLEServer *server, ble_gap_conn_desc *desc) override;
-    void onDisconnect(NimBLEServer *server) override;
+                     NimBLEConnInfo &connInfo, uint16_t subValue) override;
+    void onConnect(NimBLEServer *server, NimBLEConnInfo &connInfo) override;
+    void onDisconnect(NimBLEServer *server, NimBLEConnInfo &connInfo, int reason) override;
 
     const string serviceUuid_ = "FFC0";
     const string writeUuid_ = "FFC1";

@@ -39,6 +39,8 @@ In addition, the **built-in display** provides information on
 
 This work was inspired by the [Sparkpal project](https://github.com/jamesguitar3/sparkpal), and the [Python Spark Parser project](https://github.com/paulhamsh/Spark-Parser) helped me to understand the messages being sent to and from the Spark Amp.
 
+The vendored BLE keyboard is based on [ESP32-BLE-Keyboard](https://github.com/T-vK/ESP32-BLE-Keyboard) by T-vK and the [NimBLE-Arduino 2.x adaptation](https://github.com/Berg0162/ESP32-NIMBLE-Keyboard) by Berg0162.
+
 The following sections show how to [build](https://github.com/stangreg/SparkBLE#Building-Ignitron) and [operate](https://github.com/stangreg/SparkBLE#Operating-Ignitron) Ignitron.
 
 <p align="center">

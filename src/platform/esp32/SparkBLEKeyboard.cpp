@@ -14,17 +14,26 @@ SparkBLEKeyboard::~SparkBLEKeyboard() {
 }
 
 void SparkBLEKeyboard::end() {
-	BLEServer *pServer = BLEDevice::getServer();
-	for (int i = 0; i < pServer->getConnectedCount(); i++) {
-		pServer->disconnect(pServer->getPeerInfo(i).getConnHandle());
+	NimBLEServer *pServer = NimBLEDevice::getServer();
+	if (!pServer) {
+		Serial.println("Cannot stop keyboard: BLE server unavailable");
+		return;
 	}
+	pServer->advertiseOnDisconnect(false);
 	Serial.println("Stopping advertising keyboard");
-	pServer->stopAdvertising();
+	if (!pServer->stopAdvertising()) Serial.println("Failed to stop keyboard advertising");
+	for (uint16_t handle : pServer->getPeerDevices()) {
+		if (!pServer->disconnect(handle)) Serial.println("Failed to disconnect keyboard peer");
+	}
 }
 
 void SparkBLEKeyboard::start() {
-	BLEServer *pServer = BLEDevice::getServer();
+	NimBLEServer *pServer = NimBLEDevice::getServer();
+	if (!pServer) {
+		Serial.println("Cannot start keyboard: BLE server unavailable");
+		return;
+	}
+	pServer->advertiseOnDisconnect(true);
 	Serial.println("Starting advertising keyboard");
-	pServer->startAdvertising();
-
+	if (!pServer->startAdvertising()) Serial.println("Failed to start keyboard advertising");
 }

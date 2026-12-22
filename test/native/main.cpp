@@ -3,6 +3,8 @@
 #include "src/platform/esp32/SparkLEDControl.h"
 #include "src/platform/esp32/SparkDisplayControl.h"
 #include "src/platform/esp32/SparkButtonHandler.h"
+#include "src/platform/esp32/SparkBLEKeyboard.h"
+#include "src/platform/esp32/SparkEsp32Platform.h"
 #include "src/protocol/SparkInputQueue.h"
 #include "src/protocol/SparkCommandQueue.h"
 #include "src/application/SparkDataControl.h"
@@ -33,6 +35,8 @@ std::string *nativeDisplayOutput = nullptr;
 int nativePinValues[64] = {};
 BfButton *nativeButtons[64] = {};
 SparkButtonEvent lastButtonEvent = {SparkButtonEvent::NONE, 0, false};
+NimBLEServer *NimBLEDevice::server = nullptr;
+std::vector<std::string> nativeKeyboardCalls;
 
 static void captureButtonEvent(const SparkButtonEvent &event) { lastButtonEvent = event; }
 
@@ -41,6 +45,46 @@ static void check(bool condition, const char *description) {
         std::fprintf(stderr, "FAIL: %s\n", description);
         std::exit(1);
     }
+}
+
+static void testKeyboardAdvertisingLifecycle() {
+    SparkBLEKeyboard keyboard;
+    NimBLEServer server;
+    NimBLEDevice::server = &server;
+    server.peers = {1, 2};
+    keyboard.end();
+    check(!server.advertiseOnDisconnectEnabled && !server.advertising &&
+              server.disconnected == std::vector<uint16_t>({1, 2}),
+          "stopping keyboard advertising disables auto-restart and disconnects every peer");
+    keyboard.start();
+    check(server.advertiseOnDisconnectEnabled && server.advertising,
+          "starting keyboard advertising restores automatic restart");
+    NimBLEDevice::server = nullptr;
+    std::string output;
+    nativeSerialOutput = &output;
+    keyboard.start();
+    keyboard.end();
+    nativeSerialOutput = nullptr;
+    check(output.find("BLE server unavailable") != std::string::npos,
+          "keyboard start and stop report a missing server");
+}
+
+static void testKeyboardInitialization() {
+    NimBLEServer server;
+    NimBLEDevice::server = &server;
+    nativeKeyboardCalls.clear();
+    SparkEsp32Platform platform;
+    platform.initKeyboard(true);
+    check(nativeKeyboardCalls == std::vector<std::string>({"mac", "name:Ignitron BLE", "begin"}) &&
+              !server.advertising && !server.advertiseOnDisconnectEnabled,
+          "APP mode initializes the vendored keyboard after setting its address and name, then stops advertising");
+    nativeKeyboardCalls.clear();
+    SparkEsp32Platform keyboardMode;
+    keyboardMode.initKeyboard(false);
+    check(nativeKeyboardCalls == std::vector<std::string>({"mac", "name:Ignitron BLE", "begin"}) &&
+              server.advertising && server.advertiseOnDisconnectEnabled,
+          "keyboard mode initializes the named keyboard with advertising enabled");
+    NimBLEDevice::server = nullptr;
 }
 
 static MessageProcessStatus processAndApply(SparkStreamReader &reader, SparkStatus &status,
@@ -2540,6 +2584,8 @@ static void testPresetSelection() {
 }
 
 int main() {
+    testKeyboardAdvertisingLifecycle();
+    testKeyboardInitialization();
     testPresetRequestEncoding();
     testRequestDecoding();
     testEmptyAndShortBlocks();

@@ -2,7 +2,8 @@
 
 void SparkEsp32Platform::initKeyboard(bool stopAfterInit) {
     uint8_t macKeyboard[] = {0xB4, 0xE6, 0x2D, 0xB2, 0x1B, 0x36};
-    esp_base_mac_addr_set(macKeyboard);
+    if (esp_base_mac_addr_set(macKeyboard) != ESP_OK)
+        Serial.println("Failed to set keyboard Bluetooth address.");
     keyboard_.setName("Ignitron BLE");
     keyboard_.begin();
     if (stopAfterInit) keyboard_.end();

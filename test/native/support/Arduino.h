@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 using byte = uint8_t;
 using boolean = bool;
@@ -48,5 +49,15 @@ extern int nativePinValues[64];
 inline void pinMode(int, int) {}
 inline void digitalWrite(int pin, int value) { nativePinValues[pin] = value; }
 inline int digitalRead(int pin) { return nativePinValues[pin]; }
+inline int analogRead(int) { return 0; }
+
+extern std::vector<std::string> nativeKeyboardCalls;
+constexpr int ESP_OK = 0;
+inline int esp_base_mac_addr_set(const uint8_t *) {
+    nativeKeyboardCalls.push_back("mac");
+    return ESP_OK;
+}
+struct NativeESP { void restart() {} };
+static NativeESP ESP;
 
 #endif
