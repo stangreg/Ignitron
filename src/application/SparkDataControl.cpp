@@ -164,6 +164,9 @@ void SparkDataControl::updateBatteryLevel() {
 void SparkDataControl::resetStatus() {
     Serial.println("Resetting Status");
     ampNameReceived_ = false;
+    ampCacheInitialized_ = false;
+    ampCacheValidated_ = false;
+    lastAmpCacheRequest_ = millis();
     isInitBoot_ = true;
     operationMode_ = SPARK_MODE_APP;
     subMode_ = SUB_MODE_PRESET;
@@ -179,8 +182,8 @@ void SparkDataControl::resetStatus() {
     currentPresetRequestNumberValid_ = false;
     presetChangeNumberValid_ = false;
     staleCurrentPresetRequests_.reset();
-    presetControl_.resetStatus();
     statusObject.resetStatus();
+    presetControl_.resetStatus();
 }
 
 /////////////////////////////////////////////////////////
@@ -190,8 +193,18 @@ void SparkDataControl::resetStatus() {
 void SparkDataControl::setAmpParameters() {
 
     DEBUG_PRINTF("Amp name: %s\n", sparkAmpName.c_str());
-    communication_.configureAmp(sparkAmpName);
     presetControl_.setAmpParameters(sparkAmpName);
+}
+
+void SparkDataControl::initializeAmpCache() {
+    if (ampCacheInitialized_ || statusObject.ampName().empty() ||
+        statusObject.ampSerialNumber().empty()) return;
+    setAmpParameters();
+    ampCacheInitialized_ = true;
+    lastAmpCacheRequest_ = millis();
+    if (!getHWChecksums()) {
+        Serial.println("Failed to request hardware preset checksums; will retry.");
+    }
 }
 
 bool SparkDataControl::readPresetChecksums() {
@@ -267,8 +280,25 @@ void SparkDataControl::checkForUpdates() {
         if (result == SparkCommunication::RESET) presetControl_.cancelPresetChange();
     }
     if (operationMode_ == SPARK_MODE_APP) {
+        if (processAction() && !ampCacheValidated_ && communication_.outgoingIdle() &&
+            static_cast<uint32_t>(millis() - lastAmpCacheRequest_) >=
+                SparkPresetPoller::RESPONSE_TIMEOUT_MS) {
+            lastAmpCacheRequest_ = millis();
+            if (statusObject.ampSerialNumber().empty()) {
+                Serial.println("Waiting for amp serial number; requesting it again.");
+                getSerialNumber();
+            } else if (statusObject.ampName().empty()) {
+                Serial.println("Waiting for amp name; requesting it again.");
+                getAmpName();
+            } else if (ampCacheInitialized_) {
+                Serial.println("Waiting for hardware preset checksums; requesting them again.");
+                getHWChecksums();
+            } else {
+                initializeAmpCache();
+            }
+        }
         const SparkPresetPoller::Action action = presetControl_.pollMissingHWPresets(
-            millis(), processAction(), communication_.outgoingIdle() &&
+            millis(), processAction() && ampCacheValidated_, communication_.outgoingIdle() &&
                 !currentPresetRequestPending_ && !currentPresetRequestDeferred_);
         if (action.type == SparkPresetPoller::REQUEST_CURRENT) {
             getCurrentPresetFromSpark();
@@ -594,6 +624,20 @@ void SparkDataControl::handleAmpModeRequest() {
 }
 
 void SparkDataControl::handleAppModeResponse() {
+    if (operationMode_ == SPARK_MODE_APP && statusObject.lastMessageType() == MSG_TYPE_HWCHECKSUM) {
+        if (!ampCacheInitialized_ || ampCacheValidated_) {
+            Serial.println("Ignoring unexpected hardware preset checksums.");
+            statusObject.resetLastMessageType();
+            return;
+        }
+        if (statusObject.hwChecksums().size() !=
+            static_cast<size_t>(presetControl_.numberOfHWBanks() * PRESETS_PER_BANK)) {
+            Serial.println("Invalid hardware preset checksum count; will retry.");
+            statusObject.resetLastMessageType();
+            return;
+        }
+        ampCacheValidated_ = true;
+    }
     string msgStr = communication_.json();
     const SparkAppResponseHandler::Result result = SparkAppResponseHandler::handle(
         operationMode_, subMode_, SparkCommunication::SPECIAL_MESSAGE_NUMBER,
@@ -601,10 +645,18 @@ void SparkDataControl::handleAppModeResponse() {
     switch (result.action) {
     case SparkAppResponseHandler::AMP_NAME_RECEIVED:
         sparkAmpName = statusObject.ampName();
-        setAmpParameters();
-        getHWChecksums();
+        communication_.configureAmp(sparkAmpName);
+        initializeAmpCache();
         break;
-    case SparkAppResponseHandler::REQUEST_AMP_NAME: getAmpName(); break;
+    case SparkAppResponseHandler::AMP_SERIAL_RECEIVED:
+        if (statusObject.ampSerialNumber().empty()) {
+            Serial.println("Amp returned an empty serial number; cache remains disabled.");
+        } else if (statusObject.ampName().empty()) {
+            getAmpName();
+        } else {
+            initializeAmpCache();
+        }
+        break;
     case SparkAppResponseHandler::RESTORE_PRESET:
         if (!switchPreset(result.presetNumber, true)) getCurrentPresetFromSpark();
         break;

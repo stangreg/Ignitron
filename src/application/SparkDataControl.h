@@ -180,6 +180,9 @@ private:
     SubMode subMode_ = SUB_MODE_PRESET;
 
     bool ampNameReceived_ = false;
+    bool ampCacheInitialized_ = false;
+    bool ampCacheValidated_ = false;
+    uint32_t lastAmpCacheRequest_ = 0;
     bool currentPresetRequestPending_ = false;
     bool currentPresetRequestDeferred_ = false;
     byte currentPresetRequestNumber_ = 0;
@@ -216,6 +219,7 @@ private:
 
     // Retrieves the current preset from Spark (required for HW presets)
     void setAmpParameters();
+    void initializeAmpCache();
     bool readPresetChecksums();
 
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)

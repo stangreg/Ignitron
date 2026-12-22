@@ -457,6 +457,10 @@ void SparkPresetControl::processStorePresetRequest(int presetNum) {
 
 bool SparkPresetControl::readLastPresetFromFile(int &selectedPresetNum) {
 
+    if (statusObject.ampSerialNumber().empty()) {
+        Serial.println("Cannot read the last preset without an amp serial number.");
+        return false;
+    }
     string fileName = lastPresetFileNamePrefix + "_" + statusObject.ampSerialNumber() + ".txt";
     DEBUG_PRINTF("Reading last preset from file %s\n", fileName.c_str());
     string fileContent;
@@ -490,6 +494,10 @@ bool SparkPresetControl::writeCurrentPresetToFile() {
     // Serial.println("Saving preset to last preset file.");
 
     // in case of multiple HW banks, calculate "real" preset number
+    if (statusObject.ampSerialNumber().empty()) {
+        Serial.println("Cannot save the last preset without an amp serial number.");
+        return false;
+    }
     if (selection_.activePresetNum_ < 1 || selection_.activePresetNum_ > PRESETS_PER_BANK) {
         Serial.println("Cannot save an unknown preset selection.");
         return false;

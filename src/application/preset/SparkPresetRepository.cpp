@@ -177,6 +177,10 @@ void SparkPresetRepository::initHWPresets() {
     // Determine the number of HW presets and store
     numberOfHWPresets_ = numberOfHWBanks_ * PRESETS_PER_BANK;
     resetHWPresets();
+    if (ampSerialNumber_.empty()) {
+        Serial.println("Amp serial number unavailable; hardware preset cache not loaded.");
+        return;
+    }
     // Read HWPresets from file, if present
     for (int presetNum = 1; presetNum <= numberOfHWPresets_; presetNum++) {
         string filename = "HW" + to_string(presetNum) + "_" + ampSerialNumber_ + ".json";
@@ -436,6 +440,10 @@ PresetDeleteResult SparkPresetRepository::deletePreset(int bnk, int pre) {
 
 void SparkPresetRepository::insertHWPreset(int number, const Preset &preset) {
 
+    if (ampSerialNumber_.empty()) {
+        Serial.println("Cannot cache hardware preset without an amp serial number.");
+        return;
+    }
     if (number < 0 || number > numberOfHWPresets_ - 1) {
         Serial.println("ERROR: HW Preset not inserted, preset number out of bounds.");
         return;

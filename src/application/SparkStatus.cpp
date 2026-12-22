@@ -91,6 +91,7 @@ void SparkStatus::resetStatus() {
     lastLooperCommand_ = 0;
 
     ampName_ = "";
+    ampSerialNumber_ = "";
     currentPreset_ = {};
     // Preset number. Can be retrieved by main program in case it has been updated by Spark Amp.
     currentPresetNumber_ = 0;

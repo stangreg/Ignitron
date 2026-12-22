@@ -667,11 +667,13 @@ static void testInputQueue() {
 class MemoryPresetStorage : public SparkPresetStorage {
 public:
     std::map<string, string> files;
+    vector<string> reads;
     string failWritePath;
     int failures = 0;
 
     bool exists(const string &path) override { return files.count(path) != 0; }
     bool read(const string &path, string &contents) override {
+        reads.push_back(path);
         auto file = files.find(path);
         if (file == files.end()) return false;
         contents = file->second;
@@ -854,6 +856,142 @@ private:
     SparkInputQueue queue;
 };
 
+static void identifyTestAmp(SparkDataControl &app, SparkMessage &encoder) {
+    ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
+                                      {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
+    app.processSparkData(ampName);
+    ByteVector serial = encoder.sendSerialNumber(0x71)[0].data;
+    app.processSparkData(serial);
+}
+
+static void initializeTestAmp(SparkDataControl &app, FakeTransport &transport,
+                              SparkMessage &encoder, const Preset &preset) {
+    identifyTestAmp(app, encoder);
+    ByteVector checksums = encoder.sendHWChecksums(0x72, {0, 0, 0, 0})[0].data;
+    app.processSparkData(checksums);
+    const byte currentRequest = transport.sent.back()[18];
+    for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, currentRequest))
+        app.processSparkData(block.data);
+}
+
+static void testAmpCacheIdentity() {
+    std::ifstream input("data/DookieSoundGreenDay.json");
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    JsonDocument document;
+    check(!deserializeJson(document, contents.str()), "amp cache fixture parses");
+    Preset preset = SparkPresetJson::decode(document, contents.str());
+    SparkMessage encoder;
+    for (bool nameFirst : {true, false}) {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/PresetList.txt"] = "";
+        storage.files["/PresetListUUIDs.txt"] = "";
+        for (int i = 1; i <= 4; ++i)
+            storage.files["/HW" + std::to_string(i) + "_S999C999B999.json"] = contents.str();
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        storage.reads.clear();
+        ByteVector name = protocolFrame(0x70, 0x03, 0x11,
+                                        {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
+        ByteVector serial = encoder.sendSerialNumber(0x71)[0].data;
+        if (nameFirst) app.processSparkData(name);
+        else app.processSparkData(serial);
+        check(std::none_of(storage.reads.begin(), storage.reads.end(), [](const string &path) {
+                  return path.find("/HW") == 0;
+              }), "hardware cache is not read until both amp name and serial are known");
+        ByteVector earlyChecksums = encoder.sendHWChecksums(
+            0x72, {preset.checksum, preset.checksum, preset.checksum, preset.checksum})[0].data;
+        app.processSparkData(earlyChecksums);
+        check(std::none_of(storage.reads.begin(), storage.reads.end(), [](const string &path) {
+                  return path.find("/LastPreset") == 0;
+              }), "premature checksums cannot restore a preset before cache initialization");
+        if (nameFirst) app.processSparkData(serial);
+        else app.processSparkData(name);
+        for (int i = 1; i <= 4; ++i) {
+            const string path = "/HW" + std::to_string(i) + "_S999C999B999.json";
+            check(std::count(storage.reads.begin(), storage.reads.end(), path) == 1,
+                  "each hardware preset is loaded once using the amp serial");
+        }
+        check(std::none_of(storage.reads.begin(), storage.reads.end(), [](const string &path) {
+                  return path.find("/HW") == 0 && path.find("_.json") != string::npos;
+              }), "hardware cache never reads an empty serial filename");
+        std::string output;
+        nativeSerialOutput = &output;
+        app.processSparkData(earlyChecksums);
+        nativeSerialOutput = nullptr;
+        check(output.find("Cached HW presets are valid.") != string::npos &&
+                  output.find("invalidating cache") == string::npos,
+              "checksums validate the cache for the identified amp");
+        const size_t sent = transport.sent.size();
+        app.processSparkData(name);
+        app.processSparkData(serial);
+        app.processSparkData(earlyChecksums);
+        check(transport.sent.size() == sent &&
+                  std::count(storage.reads.begin(), storage.reads.end(),
+                             "/HW1_S999C999B999.json") == 1,
+              "duplicate identity and checksum responses do not reload or restore again");
+
+        storage.reads.clear();
+        app.resetStatus();
+        check(app.status().ampSerialNumber().empty(), "reconnection clears the previous amp serial");
+        app.processSparkData(name);
+        check(std::none_of(storage.reads.begin(), storage.reads.end(), [](const string &path) {
+                  return path.find("/HW") == 0;
+              }), "reconnection cannot read the previous amp cache before identifying the new amp");
+        ByteVector otherSerial = protocolFrame(0x73, 0x03, 0x23,
+                                               {0xA5, 'A', 'M', 'P', '2', 0xF7});
+        app.processSparkData(otherSerial);
+        check(std::count(storage.reads.begin(), storage.reads.end(), "/HW1_AMP2.json") == 1 &&
+                  std::count(storage.reads.begin(), storage.reads.end(),
+                             "/HW1_S999C999B999.json") == 0,
+              "a different amp loads only its own hardware cache");
+    }
+    {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/PresetList.txt"] = "";
+        storage.files["/PresetListUUIDs.txt"] = "";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 0x20))
+            app.processSparkData(block.data);
+        nativeMillis = 3001;
+        app.checkForUpdates();
+        check(std::count(transport.sent.begin(), transport.sent.end(),
+                         encoder.getCurrentPreset(0xEE, 1)[0].data) == 0,
+              "background hardware reads wait until the amp cache is validated");
+        nativeMillis = SparkPresetPoller::RESPONSE_TIMEOUT_MS;
+        app.checkForUpdates();
+        check(!transport.sent.empty() &&
+                  transport.sent.back() == encoder.getSerialNumber(transport.sent.back()[18])[0].data,
+              "a missing serial number is retried without blocking the main loop");
+        check(app.getFirmwareVersion(), "other commands remain available while identity is missing");
+        check(app.switchPreset(2, true), "manual hardware selection remains available before identification");
+        const byte switchRequest = transport.sent.back()[18];
+        ByteVector ack = protocolFrame(switchRequest, 0x04, 0x38, {});
+        app.processSparkData(ack);
+        check(!storage.exists("/LastPreset_.txt"), "an unconfirmed amp identity is not used for persistence");
+        preset.presetNumber = 0;
+        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE))
+            app.processSparkData(block.data);
+        check(!storage.exists("/HW1_.json"), "hardware responses are not stored under an empty serial");
+        identifyTestAmp(app, encoder);
+        nativeMillis += SparkPresetPoller::RESPONSE_TIMEOUT_MS;
+        app.checkForUpdates();
+        check(!transport.sent.empty() &&
+                  transport.sent.back() == encoder.getHwChecksums(transport.sent.back()[18])[0].data,
+              "missing hardware checksums are retried without blocking the main loop");
+    }
+    nativeMillis = 0;
+}
+
 static void testBackgroundHardwareReads() {
     std::ifstream input("data/DookieSoundGreenDay.json");
     std::ostringstream contents;
@@ -876,9 +1014,7 @@ static void testBackgroundHardwareReads() {
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
-            app.processSparkData(block.data);
-        }
+        initializeTestAmp(app, transport, encoder, preset);
 
         vector<CmdData> outgoingPreset;
         byte sequence = 0;
@@ -931,7 +1067,7 @@ static void testBackgroundHardwareReads() {
         check(serialOutput.find("\"Entry 1 preset number\": 5") != string::npos,
               "coalesced preset-information messages are still logged during a hardware read");
         app.checkForUpdates();
-        check(storage.exists("/HW1_.json"), "the received hardware preset is saved using an absolute path");
+        check(storage.exists("/HW1_S999C999B999.json"), "the received hardware preset is saved using an absolute path");
         check(transport.sent.size() == sentBeforeCurrent + 1,
               "the deferred foreground preset query is sent as soon as the background read finishes");
         const byte foregroundNumber = transport.sent.back()[18];
@@ -961,9 +1097,7 @@ static void testBackgroundHardwareReads() {
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
-            app.processSparkData(block.data);
-        }
+        initializeTestAmp(app, transport, encoder, preset);
         check(app.getCurrentPresetFromSpark(), "foreground current preset request starts");
         const byte foregroundNumber = transport.sent.back()[18];
         nativeMillis = 3001;
@@ -1011,9 +1145,7 @@ static void testBackgroundHardwareReads() {
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
-            app.processSparkData(block.data);
-        }
+        initializeTestAmp(app, transport, encoder, preset);
         nativeMillis = 3001;
         app.checkForUpdates();
         vector<CmdData> partial = encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE);
@@ -1032,7 +1164,7 @@ static void testBackgroundHardwareReads() {
         for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE)) {
             app.processSparkData(block.data);
         }
-        check(storage.exists("/HW2_.json"),
+        check(storage.exists("/HW2_S999C999B999.json"),
               "a timed-out partial response cannot corrupt the next preset response");
     }
     {
@@ -1047,9 +1179,7 @@ static void testBackgroundHardwareReads() {
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
         preset.presetNumber = 0;
-        for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 3)) {
-            app.processSparkData(block.data);
-        }
+        initializeTestAmp(app, transport, encoder, preset);
         check(app.getCurrentPresetFromSpark(), "current preset request starts before timeout test");
         const byte foregroundNumber = transport.sent.back()[18];
         vector<CmdData> partial = encoder.changePreset(preset, DIR_FROM_SPARK, foregroundNumber);
@@ -1065,7 +1195,7 @@ static void testBackgroundHardwareReads() {
         for (CmdData &block : encoder.changePreset(preset, DIR_FROM_SPARK, 0xEE)) {
             app.processSparkData(block.data);
         }
-        check(storage.exists("/HW1_.json"),
+        check(storage.exists("/HW1_S999C999B999.json"),
               "a timed-out foreground fragment cannot corrupt the background response");
     }
     nativeMillis = 0;
@@ -1095,16 +1225,14 @@ static void testStartupPresetSelection() {
         storage.files["/one.json"] = newContents.str();
         storage.files["/PresetList.txt"] = "one.json\n";
         storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
-        storage.files["/HW2_.json"] = newContents.str();
-        storage.files["/LastPreset_.txt"] = "0 2";
+        storage.files["/HW2_S999C999B999.json"] = newContents.str();
+        storage.files["/LastPreset_S999C999B999.txt"] = "0 2";
         FakeTransport transport;
         FakePlatform platform;
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
-                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
-        app.processSparkData(ampName);
+        identifyTestAmp(app, encoder);
         check(app.getCurrentPresetFromSpark(), "startup current-preset query starts");
         const byte oldRequest = transport.sent.back()[18];
         ByteVector checksum = encoder.sendHWChecksums(0x71, {0, newPreset.checksum, 0, 0})[0].data;
@@ -1129,7 +1257,7 @@ static void testStartupPresetSelection() {
         app.checkForUpdates();
         check(app.presetControl().activeBank() == 0 && app.presetControl().activePresetNum() == 2 &&
                   app.presetControl().activePreset().name == newPreset.name &&
-                  storage.files["/LastPreset_.txt"] == "0 2",
+                  storage.files["/LastPreset_S999C999B999.txt"] == "0 2",
               "restoration retains the selected hardware name and location in either response order");
     }
 
@@ -1138,12 +1266,13 @@ static void testStartupPresetSelection() {
         MemoryPresetStorage storage;
         storage.files["/PresetList.txt"] = "";
         storage.files["/PresetListUUIDs.txt"] = "";
-        storage.files["/LastPreset_.txt"] = "0 2";
+        storage.files["/LastPreset_S999C999B999.txt"] = "0 2";
         FakeTransport transport;
         FakePlatform platform;
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
+        identifyTestAmp(app, encoder);
         check(app.getCurrentPresetFromSpark(), "uncached restore starts with a current-preset query");
         const byte oldRequest = transport.sent.back()[18];
         ByteVector checksum = encoder.sendHWChecksums(0x71, {0, 0, 0, 0})[0].data;
@@ -1166,7 +1295,7 @@ static void testStartupPresetSelection() {
         app.checkForUpdates();
         check(app.presetControl().activePresetNum() == 2 &&
                   app.presetControl().activePreset().name == newPreset.name &&
-                  storage.files["/LastPreset_.txt"] == "0 2",
+                  storage.files["/LastPreset_S999C999B999.txt"] == "0 2",
               "a fresh response fills the uncached restored preset without changing its location");
     }
 
@@ -1175,16 +1304,14 @@ static void testStartupPresetSelection() {
         storage.files["/one.json"] = newContents.str();
         storage.files["/PresetList.txt"] = "one.json\n";
         storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
-        storage.files["/HW2_.json"] = oldContents.str();
-        storage.files["/LastPreset_.txt"] = "1 1";
+        storage.files["/HW2_S999C999B999.json"] = oldContents.str();
+        storage.files["/LastPreset_S999C999B999.txt"] = "1 1";
         FakeTransport transport;
         FakePlatform platform;
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
-                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
-        app.processSparkData(ampName);
+        identifyTestAmp(app, encoder);
         check(app.getCurrentPresetFromSpark(), "custom restore starts with a current-preset query");
         const byte oldRequest = transport.sent.back()[18];
         ByteVector checksum = encoder.sendHWChecksums(0x71, {0, oldPreset.checksum, 0, 0})[0].data;
@@ -1214,7 +1341,7 @@ static void testStartupPresetSelection() {
         app.checkForUpdates();
         check(app.presetControl().activeBank() == 1 && app.presetControl().activePresetNum() == 1 &&
                   app.presetControl().activePreset().name == newPreset.name &&
-                  storage.files["/LastPreset_.txt"] == "1 1",
+                  storage.files["/LastPreset_S999C999B999.txt"] == "1 1",
               "custom restoration confirms and persists the requested preset");
         newPreset.presetNumber = 0;
         for (CmdData &block : encoder.changePreset(newPreset, DIR_FROM_SPARK, 0xEE))
@@ -1240,9 +1367,12 @@ static void testStartupPresetSelection() {
         storage.files["/one.json"] = newContents.str();
         storage.files["/PresetList.txt"] = "one.json\n";
         storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
-        storage.files["/HW6_.json"] = oldContents.str();
-        storage.files["/LastPreset_.txt"] = "0 6";
+        storage.files["/HW6_S999C999B999.json"] = oldContents.str();
+        storage.files["/LastPreset_S999C999B999.txt"] = "0 6";
         SparkStatus status;
+        SparkStreamReader reader;
+        ByteVector serial = encoder.sendSerialNumber(0x71)[0].data;
+        processAndApply(reader, status, serial);
         SparkPresetControl presets(status, storage);
         presets.init(SPARK_MODE_APP);
         presets.setAmpParameters(AMP_NAME_SPARK_2);
@@ -1255,7 +1385,7 @@ static void testStartupPresetSelection() {
         presets.beginPresetChange(false);
         check(!presets.updateFromSparkResponseACK() && presets.activeHWBank() == 1 &&
                   presets.activePreset().name == oldPreset.name && presets.writeCurrentPresetToFile() &&
-                  storage.files["/LastPreset_.txt"] == "0 6",
+                  storage.files["/LastPreset_S999C999B999.txt"] == "0 6",
               "Spark 2 hardware selection uses and persists the second hardware bank");
         presets.increaseBank(SPARK_MODE_APP);
         check(presets.switchPreset(1, false, SPARK_MODE_APP).type ==
@@ -1263,9 +1393,9 @@ static void testStartupPresetSelection() {
               "a custom preset can follow the second hardware bank");
         presets.beginPresetChange(true);
         presets.updateFromSparkResponseACK();
-        check(presets.writeCurrentPresetToFile() && storage.files["/LastPreset_.txt"] == "1 1",
+        check(presets.writeCurrentPresetToFile() && storage.files["/LastPreset_S999C999B999.txt"] == "1 1",
               "custom preset persistence does not include the previous hardware bank offset");
-        storage.files["/LastPreset_.txt"] = "1 6";
+        storage.files["/LastPreset_S999C999B999.txt"] = "1 6";
         check(!presets.readLastPresetFromFile(slot), "invalid custom restore slots are rejected");
     }
     {
@@ -1274,23 +1404,21 @@ static void testStartupPresetSelection() {
         storage.files["/one.json"] = newContents.str();
         storage.files["/PresetList.txt"] = "one.json\n";
         storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
-        storage.files["/HW2_.json"] = oldContents.str();
-        storage.files["/HW3_.json"] = newContents.str();
+        storage.files["/HW2_S999C999B999.json"] = oldContents.str();
+        storage.files["/HW3_S999C999B999.json"] = newContents.str();
         FakeTransport transport;
         FakePlatform platform;
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
-                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
-        app.processSparkData(ampName);
+        identifyTestAmp(app, encoder);
         check(app.switchPreset(2, true), "first hardware selection starts");
         const byte first = transport.sent.back()[18];
         check(app.switchPreset(3, true), "second hardware selection starts without waiting");
         const byte second = transport.sent.back()[18];
         ByteVector firstAck = protocolFrame(first, 0x04, 0x38, {});
         app.processSparkData(firstAck);
-        check(app.presetControl().activePresetNum() == 0 && !storage.exists("/LastPreset_.txt"),
+        check(app.presetControl().activePresetNum() == 0 && !storage.exists("/LastPreset_S999C999B999.txt"),
               "an older acknowledgment cannot confirm or persist a newer selection");
         app.changeBank(true);
         ByteVector secondAck = protocolFrame(second, 0x04, 0x38, {});
@@ -1298,22 +1426,20 @@ static void testStartupPresetSelection() {
         check(app.presetControl().activeBank() == 0 && app.presetControl().activePresetNum() == 3 &&
                   app.presetControl().activePreset().name == newPreset.name &&
                   app.presetControl().pendingBank() == 1 &&
-                  storage.files["/LastPreset_.txt"] == "0 3",
+                  storage.files["/LastPreset_S999C999B999.txt"] == "0 3",
               "an acknowledgment confirms the commanded preset while preserving a later bank preview");
     }
     {
         MemoryPresetStorage storage;
         storage.files["/PresetList.txt"] = "";
         storage.files["/PresetListUUIDs.txt"] = "";
-        storage.files["/HW2_.json"] = newContents.str();
+        storage.files["/HW2_S999C999B999.json"] = newContents.str();
         FakeTransport transport;
         FakePlatform platform;
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
-                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
-        app.processSparkData(ampName);
+        identifyTestAmp(app, encoder);
         check(app.switchPreset(2, true), "hardware selection starts before a current query");
         const byte selectionRequest = transport.sent.back()[18];
         check(app.getCurrentPresetFromSpark(), "current query can start while selection awaits acknowledgment");
@@ -1332,15 +1458,13 @@ static void testStartupPresetSelection() {
         MemoryPresetStorage storage;
         storage.files["/PresetList.txt"] = "";
         storage.files["/PresetListUUIDs.txt"] = "";
-        storage.files["/HW2_.json"] = newContents.str();
+        storage.files["/HW2_S999C999B999.json"] = newContents.str();
         FakeTransport transport;
         FakePlatform platform;
         FakeInputPort incoming;
         SparkDataControl app(transport, platform, incoming, storage);
         app.init(SPARK_MODE_APP);
-        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
-                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
-        app.processSparkData(ampName);
+        identifyTestAmp(app, encoder);
         check(app.getCurrentPresetFromSpark(), "current-preset query starts before timing out");
         const byte timedOut = transport.sent.back()[18];
         nativeMillis = SparkPresetPoller::RESPONSE_TIMEOUT_MS;
@@ -2435,6 +2559,7 @@ int main() {
     testPartialPresetBanks();
     testNeoPresetChecksum();
     testPresetControlActions();
+    testAmpCacheIdentity();
     testBackgroundHardwareReads();
     testStartupPresetSelection();
     testAmpResponder();

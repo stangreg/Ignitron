@@ -15,7 +15,7 @@ SparkAppResponseHandler::Result SparkAppResponseHandler::handle(
             printMessage = true;
             break;
         case MSG_TYPE_AMP_SERIAL:
-            result.action = REQUEST_AMP_NAME;
+            result.action = AMP_SERIAL_RECEIVED;
             printMessage = true;
             break;
         case MSG_TYPE_HWCHECKSUM:
