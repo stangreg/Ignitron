@@ -79,10 +79,13 @@ public:
 
     void validateChecksums(vector<byte> checksums);
     Preset getPreset(int bank, int preset);
+    bool hasCustomPreset(int bank, int preset) const;
+    int numberOfCustomPresets() const;
     pair<int, int> getBankPresetNumFromUUID(string uuid);
     const int getNumberOfBanks() const;
     Preset getPresetFromJson(char *json);
-    PresetStoreResult storePreset(Preset newPreset, int bnk, int pre);
+    PresetStoreResult storePreset(Preset newPreset, int bnk, int pre,
+                                  pair<int, int> *storedAt = nullptr);
     PresetDeleteResult deletePreset(int bnk, int pre);
 
     void insertHWPreset(int number, const Preset &preset);

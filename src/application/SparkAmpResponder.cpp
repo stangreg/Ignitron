@@ -28,6 +28,12 @@ bool SparkAmpResponder::build(MessageType type, byte sequence, const ByteVector 
     case MSG_REQ_CURR_PRESET:
         DEBUG_PRINTLN("Found request for current preset");
         preset = presets.activePreset();
+        if (preset.isEmpty)
+            preset = presets.getAmpCompatiblePreset(presets.activeBank(), presets.activePresetNum());
+        if (preset.isEmpty || preset.pedals.size() != Preset::numberOfPedals) {
+            Serial.println("Cannot send current AMP preset: no valid preset is available.");
+            return false;
+        }
         preset.presetNumber = 127;
         response = message.changePreset(preset, DIR_FROM_SPARK, sequence);
         break;
@@ -36,7 +42,11 @@ bool SparkAmpResponder::build(MessageType type, byte sequence, const ByteVector 
     case MSG_REQ_PRESET3:
     case MSG_REQ_PRESET4: {
         const int number = static_cast<int>(type) - static_cast<int>(MSG_REQ_PRESET1);
-        preset = presets.getPreset(1, number + 1);
+        preset = presets.getAmpCompatiblePreset(1, number + 1);
+        if (preset.isEmpty || preset.pedals.size() != Preset::numberOfPedals) {
+            Serial.println("Cannot send AMP preset: no valid preset is available.");
+            return false;
+        }
         preset.presetNumber = number;
         response = message.changePreset(preset, DIR_FROM_SPARK, sequence);
         break;

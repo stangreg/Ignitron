@@ -191,14 +191,19 @@ void SparkDataControl::setAmpParameters() {
     presetControl_.setAmpParameters(sparkAmpName);
 }
 
-void SparkDataControl::readPresetChecksums() {
+bool SparkDataControl::readPresetChecksums() {
     SparkPresetControl &presetControl = presetControl_;
     checksums.clear();
     for (int i = 1; i <= PRESETS_PER_BANK; i++) {
-        Preset preset = presetControl.getPreset(1, i);
-        byte checksum = communication_.message().getPresetChecksum(preset);
-        checksums.push_back(checksum);
+        Preset preset = presetControl.getAmpCompatiblePreset(1, i);
+        if (preset.isEmpty || preset.pedals.size() != Preset::numberOfPedals) {
+            Serial.printf("Cannot calculate checksum for AMP preset %d: no valid preset is available.\n", i);
+            checksums.clear();
+            return false;
+        }
+        checksums.push_back(communication_.message().getPresetChecksum(preset));
     }
+    return true;
 }
 
 void SparkDataControl::checkForUpdates() {
@@ -537,6 +542,10 @@ bool SparkDataControl::sendNextRequest() {
 
 void SparkDataControl::handleAmpModeRequest() {
     vector<CmdData> msg;
+    if (statusObject.lastMessageType() == MSG_REQ_PRESET_CHK && !readPresetChecksums()) {
+        Serial.println("Cannot respond to AMP checksum request.");
+        return;
+    }
     if (SparkAmpResponder::build(statusObject.lastMessageType(), statusObject.lastMessageNum(),
                                 checksums, presetControl_, communication_.message(), msg)) {
         communication_.notifyClients(msg);

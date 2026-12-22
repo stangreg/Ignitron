@@ -172,6 +172,20 @@ After building and installing the firmware on the board, it is required to also 
 
 In case you don't like the default presets, you can delete the presets you don't want, and also change the file *PresetList.txt* accordingly. This file contains the file names of the presets to use. Lines starting with `--` are ignored.
 
+Custom presets are kept in a compact list of four-slot banks. Unused slots in
+the last bank appear as `Empty`; APP mode leaves the active preset unchanged
+when one is selected, and sequential looper navigation skips them. In AMP mode,
+saving to any empty slot appends immediately after the last stored preset,
+which may be an earlier slot than the one selected. Deleting a preset shifts
+later presets forward.
+
+For compatibility with Spark clients that request four AMP presets, an empty
+slot's protocol response and checksum use the last real preset in that bank.
+This does not create a list entry or file. If a required preset cannot be read,
+or the library is empty, the firmware logs the error and cannot provide those
+preset or checksum responses; client interoperability with an entirely empty
+library is not established.
+
 **Note:** Be aware that when storing or deleting a preset to Ignitron using the AMP mode, the file is automatically rewritten, so custom commented lines will be removed.
 
 ## Additional Features

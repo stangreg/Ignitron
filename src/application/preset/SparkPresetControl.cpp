@@ -36,6 +36,19 @@ Preset SparkPresetControl::getPreset(int bank, int pre) {
     return presetRepository.getPreset(bank, pre);
 }
 
+Preset SparkPresetControl::getAmpCompatiblePreset(int bank, int pre) {
+    if (presetRepository.hasCustomPreset(bank, pre)) return getPreset(bank, pre);
+    for (int slot = PRESETS_PER_BANK; slot >= 1; --slot) {
+        if (presetRepository.hasCustomPreset(bank, slot)) {
+            Serial.printf("AMP slot %d-%d is empty; using slot %d for protocol compatibility.\n",
+                          bank, pre, slot);
+            return getPreset(bank, slot);
+        }
+    }
+    Serial.printf("No preset available for AMP slot %d-%d.\n", bank, pre);
+    return {};
+}
+
 SparkPresetPoller::Action SparkPresetControl::pollMissingHWPresets(uint32_t now, bool connected, bool canSend) {
     const SparkPresetPoller::Action action = presetPoller.tick(
         now, connected, !selection_.activePreset_.isEmpty,
@@ -106,13 +119,15 @@ void SparkPresetControl::setBank(int i) {
 }
 
 void SparkPresetControl::increaseBank(OperationMode operationMode) {
-    SparkBankNavigation::increase(selection_.pendingBank_, selection_.pendingHWBank_, numberOfBanks(),
+    const int customBanks = operationMode == SPARK_MODE_AMP ? max(1, numberOfBanks()) : numberOfBanks();
+    SparkBankNavigation::increase(selection_.pendingBank_, selection_.pendingHWBank_, customBanks,
                                   presetRepository.numberOfHWBanks(), operationMode);
     updatePendingBankStatus(operationMode);
 }
 
 void SparkPresetControl::decreaseBank(OperationMode operationMode) {
-    SparkBankNavigation::decrease(selection_.pendingBank_, selection_.pendingHWBank_, numberOfBanks(),
+    const int customBanks = operationMode == SPARK_MODE_AMP ? max(1, numberOfBanks()) : numberOfBanks();
+    SparkBankNavigation::decrease(selection_.pendingBank_, selection_.pendingHWBank_, customBanks,
                                   presetRepository.numberOfHWBanks(), operationMode);
     updatePendingBankStatus(operationMode);
 }
@@ -169,16 +184,30 @@ SparkPresetControl::Action SparkPresetControl::switchPreset(int pre, bool isInit
     Action action = {Action::NONE, 0};
 
     int bnk = selection_.pendingBank_;
+    if (pre < 1 || pre > PRESETS_PER_BANK) {
+        Serial.println("Requested preset out of bounds.");
+        return action;
+    }
+    const bool sameActive = pre == selection_.activePresetNum_ &&
+        selection_.activeBank_ == selection_.pendingBank_ &&
+        selection_.pendingHWBank_ == selection_.activeHWBank_ &&
+        !selection_.activePreset_.isEmpty && !isInitial;
+    if (operationMode == SPARK_MODE_APP && bnk > 0 && !sameActive) {
+        if (!presetRepository.hasCustomPreset(bnk, pre)) {
+            Serial.printf("Preset slot %d-%d is empty.\n", bnk, pre);
+            responseMsg_ = "EMPTY";
+            return action;
+        }
+        Preset preset = presetRepository.getPreset(bnk, pre);
+        if (preset.isEmpty) return action;
+        selection_.pendingPreset_ = std::move(preset);
+    }
     selection_.pendingPresetNum_ = pre;
 
     if (operationMode == SPARK_MODE_APP) {
         // Check if selected preset is equal to active preset.
         // In this case toggle the drive pedal only
-        if (pre == selection_.activePresetNum_ &&
-            selection_.activeBank_ == selection_.pendingBank_ &&
-            selection_.pendingHWBank_ == selection_.activeHWBank_ &&
-            !(selection_.activePreset_.isEmpty) &&
-            !isInitial) {
+        if (sameActive) {
 
             action.type = Action::TOGGLE_DRIVE;
 
@@ -198,16 +227,10 @@ SparkPresetControl::Action SparkPresetControl::switchPreset(int pre, bool isInit
             // Switch to custom preset
             else {
                 Serial.printf("Changing to preset %02d-%d...", bnk, pre);
-                selection_.pendingPreset_ = presetRepository.getPreset(bnk, pre);
                 if (selection_.activePreset_.isEmpty) {
                     Serial.println("Active preset empty, initializing.");
                     selection_.activePreset_ = selection_.pendingPreset_;
                 }
-                if (selection_.pendingPreset_.isEmpty) {
-                    Serial.println("Empty preset, skipping further processing");
-                    return action;
-                }
-
                 action.type = Action::CHANGE_CUSTOM;
 
             } // Else (custom preset)
@@ -324,53 +347,38 @@ bool SparkPresetControl::updateFromSparkResponseACK() {
 }
 
 SparkPresetControl::Action SparkPresetControl::increasePresetLooper(OperationMode mode, SubMode subMode, bool connected) {
-    if (!connected ||
-        (subMode != SUB_MODE_LOOPER && subMode != SUB_MODE_LOOP_CONTROL)) {
-        Serial.println("Looper preset change: Spark Amp not connected or not in Looper mode, doing nothing");
-        return {Action::NONE, 0};
-    }
-
-    int selectedPresetNum;
-    if (selection_.activePresetNum_ == 4) {
-        selectedPresetNum = 1;
-        if (selection_.pendingBank_ == numberOfBanks()) {
-            selection_.pendingBank_ = 0;
-            selection_.activeHWBank_ = 0;
-        }
-        // Check if to increase bank or if to switch between HW banks, cycle through HW banks first
-        else if (selection_.activeHWBank_ < presetRepository.numberOfHWBanks() - 1) {
-            selection_.activeHWBank_++;
-        } else {
-            selection_.pendingBank_++;
-        }
-    } else {
-        selectedPresetNum = selection_.activePresetNum_ + 1;
-    }
-    return switchPreset(selectedPresetNum, false, mode);
+    return movePresetLooper(1, mode, subMode, connected);
 }
 
 SparkPresetControl::Action SparkPresetControl::decreasePresetLooper(OperationMode mode, SubMode subMode, bool connected) {
+    return movePresetLooper(-1, mode, subMode, connected);
+}
+
+SparkPresetControl::Action SparkPresetControl::movePresetLooper(int direction, OperationMode mode,
+                                                               SubMode subMode, bool connected) {
     if (!connected ||
         (subMode != SUB_MODE_LOOPER && subMode != SUB_MODE_LOOP_CONTROL)) {
         Serial.println("Looper preset change: Spark Amp not connected or not in Looper mode, doing nothing");
         return {Action::NONE, 0};
     }
 
-    int selectedPresetNum;
-    if (selection_.activePresetNum_ == 1) {
-        selectedPresetNum = 4;
-        if (selection_.pendingBank_ == 0 && selection_.activeHWBank_ == 0) {
-            selection_.pendingBank_ = numberOfBanks();
-            selection_.activeHWBank_ = presetRepository.numberOfHWBanks() - 1;
-        } else if (selection_.pendingBank_ == 0) {
-            selection_.activeHWBank_--;
-        } else {
-            selection_.pendingBank_--;
-        }
-    } else {
-        selectedPresetNum = selection_.activePresetNum_ - 1;
+    const int hardwareBanks = presetRepository.numberOfHWBanks();
+    const int totalSlots = (hardwareBanks + numberOfBanks()) * PRESETS_PER_BANK;
+    int bankIndex = selection_.pendingBank_ == 0
+        ? selection_.pendingHWBank_ : hardwareBanks + selection_.pendingBank_ - 1;
+    int index = bankIndex * PRESETS_PER_BANK + max(1, selection_.activePresetNum_) - 1;
+    for (int checked = 0; checked < totalSlots; ++checked) {
+        index = (index + direction + totalSlots) % totalSlots;
+        bankIndex = index / PRESETS_PER_BANK;
+        const int slot = index % PRESETS_PER_BANK + 1;
+        const int bank = bankIndex < hardwareBanks ? 0 : bankIndex - hardwareBanks + 1;
+        if (bank != 0 && !presetRepository.hasCustomPreset(bank, slot)) continue;
+        selection_.pendingBank_ = bank;
+        if (bank == 0) selection_.pendingHWBank_ = bankIndex;
+        return switchPreset(slot, false, mode);
     }
-    return switchPreset(selectedPresetNum, false, mode);
+    Serial.println("No preset available for looper navigation.");
+    return {Action::NONE, 0};
 }
 
 /////////////////////////////////////////////////////////
@@ -384,7 +392,7 @@ void SparkPresetControl::processPresetEdit(int presetNum) {
         processStorePresetRequest(presetNum);
     } else {
         resetPresetEdit(true, true);
-        selection_.activePresetNum_ = presetNum;
+        selection_.activePresetNum_ = selection_.pendingPresetNum_ = presetNum;
         DEBUG_PRINTF("Reading presetEdit %d - %02d\n", selection_.activeBank_, selection_.activePresetNum_);
         selection_.activePreset_ = presetRepository.getPreset(selection_.activeBank_, selection_.activePresetNum_);
         selection_.pendingPreset_ = selection_.activePreset_;
@@ -397,15 +405,16 @@ void SparkPresetControl::processStorePresetRequest(int presetNum) {
     if (presetEditMode_ == PRESET_EDIT_STORE) {
         if (presetNumToEdit_ == presetNum && presetBankToEdit_ == selection_.pendingBank_) {
             PresetStoreResult responseCode;
+            pair<int, int> storedAt;
             responseCode = presetRepository.storePreset(appReceivedPreset_,
-                                                     selection_.pendingBank_, presetNum);
+                                                     selection_.pendingBank_, presetNum, &storedAt);
             if (responseCode == STORE_PRESET_OK) {
                 Serial.println("Successfully stored preset");
                 resetPresetEdit(true, true);
                 appReceivedPreset_ = {};
-                selection_.activePresetNum_ = presetNum;
-                selection_.activePreset_ = presetRepository.getPreset(selection_.activeBank_,
-                                                        selection_.activePresetNum_);
+                selection_.activeBank_ = selection_.pendingBank_ = storedAt.first;
+                selection_.activePresetNum_ = selection_.pendingPresetNum_ = storedAt.second;
+                selection_.activePreset_ = presetRepository.getPreset(storedAt.first, storedAt.second);
                 selection_.pendingPreset_ = selection_.activePreset_;
                 responseMsg_ = "SAVE OK";
             }
@@ -416,7 +425,7 @@ void SparkPresetControl::processStorePresetRequest(int presetNum) {
                 responseMsg_ = "SAVE ERROR";
             }
         } else {
-            selection_.activePresetNum_ = presetNum;
+            selection_.activePresetNum_ = selection_.pendingPresetNum_ = presetNum;
             selection_.activePreset_ = presetRepository.getPreset(selection_.activeBank_,
                                                     selection_.activePresetNum_);
             selection_.pendingPreset_ = selection_.activePreset_;
@@ -500,6 +509,13 @@ void SparkPresetControl::processDeletePresetRequest() {
                           selection_.activePresetNum_);
             presetNumToEdit_ = 0;
             presetBankToEdit_ = 0;
+            if (responseCode == DELETE_PRESET_OK) {
+                const int count = presetRepository.numberOfCustomPresets();
+                const int index = min((selection_.activeBank_ - 1) * PRESETS_PER_BANK +
+                                      selection_.activePresetNum_, max(1, count));
+                selection_.activeBank_ = selection_.pendingBank_ = (index - 1) / PRESETS_PER_BANK + 1;
+                selection_.activePresetNum_ = selection_.pendingPresetNum_ = (index - 1) % PRESETS_PER_BANK + 1;
+            }
             selection_.activePreset_ = presetRepository.getPreset(selection_.pendingBank_,
                                                     selection_.activePresetNum_);
             selection_.pendingPreset_ = selection_.activePreset_;

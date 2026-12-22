@@ -717,6 +717,6 @@ vector<CmdData> SparkMessage::getLooperRecordStatus(byte msgNumber) {
 }
 
 byte SparkMessage::getPresetChecksum(const Preset &preset) {
-    ByteVector data = buildPresetData(preset);
-    return data.back();
+    SparkMessage encoder;
+    return encoder.buildPresetData(preset).back();
 }

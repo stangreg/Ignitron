@@ -29,6 +29,7 @@
 
 uint32_t nativeMillis = 0;
 std::string *nativeSerialOutput = nullptr;
+std::string *nativeDisplayOutput = nullptr;
 int nativePinValues[64] = {};
 BfButton *nativeButtons[64] = {};
 SparkButtonEvent lastButtonEvent = {SparkButtonEvent::NONE, 0, false};
@@ -1407,7 +1408,7 @@ static void testAmpResponder() {
           "AMP checksum requests use the supplied checksums");
     const MessageType requests[] = {MSG_REQ_PRESET1, MSG_REQ_PRESET2, MSG_REQ_PRESET3, MSG_REQ_PRESET4};
     for (int i = 0; i < 4; ++i) {
-        Preset preset = presets.getPreset(1, i + 1);
+        Preset preset = presets.getAmpCompatiblePreset(1, i + 1);
         preset.presetNumber = i;
         const vector<CmdData> expected = message.changePreset(preset, DIR_FROM_SPARK, 10);
         check(SparkAmpResponder::build(requests[i], 10, checksums, presets, message, response) &&
@@ -1420,6 +1421,19 @@ static void testAmpResponder() {
     }
     check(!SparkAmpResponder::build(MSG_REQ_INVALID, 11, checksums, presets, message, response),
           "unsupported AMP requests do not produce a response");
+    presets.processPresetEdit(4);
+    check(presets.activePreset().isEmpty &&
+              SparkAmpResponder::build(MSG_REQ_CURR_PRESET, 12, checksums, presets, message, response),
+          "an empty selected AMP slot uses a valid protocol-only preset fallback");
+    MemoryPresetStorage emptyStorage;
+    emptyStorage.files["/PresetList.txt"] = "";
+    emptyStorage.files["/PresetListUUIDs.txt"] = "";
+    SparkStatus emptyStatus;
+    SparkPresetControl emptyPresets(emptyStatus, emptyStorage);
+    emptyPresets.init(SPARK_MODE_AMP);
+    check(!SparkAmpResponder::build(MSG_REQ_PRESET1, 13, checksums, emptyPresets, message, response) &&
+              !SparkAmpResponder::build(MSG_REQ_CURR_PRESET, 13, checksums, emptyPresets, message, response),
+          "AMP requests without any valid preset fail safely");
 }
 
 static void testPresentation() {
@@ -1582,6 +1596,16 @@ static void testDisplayEvents() {
     events = display.update(state);
     check(events.volumeChangeShown && status.isVolumeChanged(),
           "display reports a volume notification without consuming it");
+    state.preset.activeBank = 0;
+    state.preset.pendingBank = 1;
+    state.status.volumeChanged = false;
+    nativeMillis += 501;
+    std::string rendered;
+    nativeDisplayOutput = &rendered;
+    display.update(state);
+    nativeDisplayOutput = nullptr;
+    check(rendered.find("Empty") != string::npos,
+          "an empty pending custom slot is displayed without accessing missing pedals");
     state.status.volumeChanged = false;
     response = "Saved";
     nativeMillis += 5000;
@@ -1690,6 +1714,185 @@ static void testPresetStorage() {
               nameBuilder.processFilename("tone", old) == "tone1.json" &&
               names.exists("/tone.json") && names.exists("/tone1.json"),
           "duplicate preset names remain relative while both files use absolute storage paths");
+}
+
+static void testPartialPresetBanks() {
+    std::ifstream input("data/DookieSoundGreenDay.json");
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    const string json = contents.str();
+    MemoryPresetStorage storage;
+    storage.files["/one.json"] = json;
+    storage.files["/PresetList.txt"] = "";
+    storage.files["/PresetListUUIDs.txt"] = "";
+    for (int i = 1; i <= 6; ++i) {
+        storage.files["/PresetList.txt"] += "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] += "one.json uuid" + std::to_string(i) + "\n";
+    }
+    string serial;
+    SparkPresetRepository repository(storage, serial);
+    repository.init();
+    check(repository.numberOfCustomPresets() == 6 && repository.getNumberOfBanks() == 2 &&
+              repository.hasCustomPreset(2, 2) && !repository.hasCustomPreset(2, 3) &&
+              repository.getPreset(2, 3).isEmpty && repository.getPreset(2, 4).isEmpty,
+          "the final bank has vacant slots rather than duplicated presets");
+
+    SparkStatus status;
+    SparkPresetControl app(status, storage);
+    app.init(SPARK_MODE_APP);
+    app.updateFromSparkResponseHWPreset(1);
+    app.increaseBank(SPARK_MODE_APP);
+    check(app.switchPreset(2, false, SPARK_MODE_APP).type == SparkPresetControl::Action::CHANGE_CUSTOM,
+          "a filled custom slot can be selected");
+    app.updateActiveWithPendingPreset();
+    app.increaseBank(SPARK_MODE_APP);
+    check(app.switchPreset(2, false, SPARK_MODE_APP).type == SparkPresetControl::Action::CHANGE_CUSTOM,
+          "a filled slot in the partial bank can be selected");
+    app.updateActiveWithPendingPreset();
+    const string activeName = app.activePreset().name;
+    check(app.switchPreset(4, false, SPARK_MODE_APP).type == SparkPresetControl::Action::NONE &&
+              app.activePresetNum() == 2 && app.pendingPresetNum() == 2 &&
+              app.activePreset().name == activeName && app.pendingPreset().name == activeName &&
+              app.responseMsg() == "EMPTY",
+          "selecting a vacant custom slot leaves active and pending selections unchanged");
+    SparkPresetControl::Action next = app.increasePresetLooper(SPARK_MODE_APP, SUB_MODE_LOOPER, true);
+    check(next.type == SparkPresetControl::Action::CHANGE_HARDWARE && next.presetNumber == 1,
+          "looper forward navigation skips empty slots and wraps to hardware");
+    app.updateFromSparkResponseHWPreset(1);
+    SparkPresetControl::Action previous = app.decreasePresetLooper(SPARK_MODE_APP, SUB_MODE_LOOPER, true);
+    check(previous.type == SparkPresetControl::Action::CHANGE_CUSTOM &&
+              app.pendingBank() == 2 && app.pendingPresetNum() == 2,
+          "looper reverse navigation wraps to the last occupied custom slot");
+    SparkStatus dualStatus;
+    SparkPresetControl dual(dualStatus, storage);
+    dual.init(SPARK_MODE_APP);
+    dual.setAmpParameters(AMP_NAME_SPARK_2);
+    dual.updateFromSparkResponseHWPreset(4);
+    next = dual.increasePresetLooper(SPARK_MODE_APP, SUB_MODE_LOOPER, true);
+    check(next.type == SparkPresetControl::Action::CHANGE_HARDWARE &&
+              next.presetNumber == 5 && dual.pendingHWBank() == 1,
+          "looper navigation crosses between hardware banks before custom banks");
+    dual.updateFromSparkResponseHWPreset(1);
+    previous = dual.decreasePresetLooper(SPARK_MODE_APP, SUB_MODE_LOOPER, true);
+    check(previous.type == SparkPresetControl::Action::CHANGE_CUSTOM &&
+              dual.pendingBank() == 2 && dual.pendingPresetNum() == 2,
+          "reverse navigation skips empty custom slots with two hardware banks");
+
+    SparkStatus ampStatus;
+    SparkPresetControl amp(ampStatus, storage);
+    amp.init(SPARK_MODE_AMP);
+    amp.increaseBank(SPARK_MODE_AMP);
+    string received = json;
+    amp.updateFromSparkResponseAmpPreset(&received[0]);
+    amp.processPresetEdit(4);
+    check(amp.activePreset().isEmpty && amp.presetNumToEdit() == 4,
+          "AMP mode permits selecting an empty slot as a save target");
+    amp.processPresetEdit(4);
+    check(amp.responseMsg() == "SAVE OK" && amp.activeBank() == 2 && amp.activePresetNum() == 3 &&
+              !amp.activePreset().isEmpty && amp.pendingPresetNum() == 3,
+          "saving to slot four appends after the last real preset and selects the actual slot");
+    SparkPresetRepository reloaded(storage, serial);
+    reloaded.init();
+    check(reloaded.numberOfCustomPresets() == 7 && reloaded.hasCustomPreset(2, 3) &&
+              !reloaded.hasCustomPreset(2, 4),
+          "an appended preset survives reload without inserting empty list entries");
+    for (int expectedSlot : {2, 1, 4}) {
+        check(amp.handleDeletePreset(SPARK_MODE_AMP) && amp.handleDeletePreset(SPARK_MODE_AMP) &&
+                  amp.responseMsg() == "DELETE OK" && amp.activePresetNum() == expectedSlot &&
+                  !amp.activePreset().isEmpty,
+              "deleting the last preset selects the preceding occupied slot");
+    }
+    check(amp.activeBank() == 1 && amp.pendingBank() == 1,
+          "deleting the last preset of a bank returns to the preceding bank");
+
+    JsonDocument document;
+    check(!deserializeJson(document, json), "partial-bank storage fixture parses");
+    const Preset toStore = SparkPresetJson::decode(document, json);
+    for (int count = 1; count <= 3; ++count) {
+        MemoryPresetStorage partial;
+        partial.files["/one.json"] = json;
+        partial.files["/PresetList.txt"] = "";
+        partial.files["/PresetListUUIDs.txt"] = "";
+        for (int i = 0; i < count; ++i) {
+            partial.files["/PresetList.txt"] += "one.json\n";
+            partial.files["/PresetListUUIDs.txt"] += "one.json uuid" + std::to_string(i) + "\n";
+        }
+        SparkPresetRepository partialRepo(partial, serial);
+        partialRepo.init();
+        pair<int, int> stored;
+        check(partialRepo.storePreset(toStore, 1, 4, &stored) == STORE_PRESET_OK &&
+                  stored == std::make_pair(1, count + 1) &&
+                  partialRepo.numberOfCustomPresets() == count + 1,
+              "saving to any final-bank vacancy appends without gaps");
+    }
+
+    MemoryPresetStorage empty;
+    empty.files["/PresetList.txt"] = "";
+    empty.files["/PresetListUUIDs.txt"] = "";
+    SparkStatus emptyStatus;
+    SparkPresetControl emptyAmp(emptyStatus, empty);
+    emptyAmp.init(SPARK_MODE_AMP);
+    emptyAmp.increaseBank(SPARK_MODE_AMP);
+    check(emptyAmp.pendingBank() == 1, "an empty AMP library retains a selectable first bank");
+    emptyAmp.updateFromSparkResponseAmpPreset(&received[0]);
+    emptyAmp.processPresetEdit(4);
+    emptyAmp.processPresetEdit(4);
+    check(emptyAmp.responseMsg() == "SAVE OK" && emptyAmp.activeBank() == 1 &&
+              emptyAmp.activePresetNum() == 1 && !emptyAmp.activePreset().isEmpty,
+          "saving to any slot in an empty library appends to slot one");
+
+    MemoryPresetStorage noPresets;
+    noPresets.files["/PresetList.txt"] = "";
+    noPresets.files["/PresetListUUIDs.txt"] = "";
+    FakeTransport noPresetTransport;
+    FakePlatform noPresetPlatform;
+    FakeInputPort noPresetInput;
+    SparkDataControl noPresetDevice(noPresetTransport, noPresetPlatform, noPresetInput, noPresets);
+    noPresetDevice.init(SPARK_MODE_AMP);
+    SparkMessage noPresetMessage;
+    ByteVector noPresetRequest = noPresetMessage.getHwChecksums(0x10)[0].data;
+    noPresetDevice.processSparkData(noPresetRequest);
+    check(noPresetTransport.sent.empty(),
+          "an empty AMP library does not send success-shaped preset checksums");
+
+    MemoryPresetStorage ampStorage;
+    ampStorage.files["/one.json"] = json;
+    ampStorage.files["/PresetList.txt"] = "one.json\n";
+    ampStorage.files["/PresetListUUIDs.txt"] = "one.json fixture\n";
+    FakeTransport transport;
+    FakePlatform platform;
+    FakeInputPort incoming;
+    SparkDataControl device(transport, platform, incoming, ampStorage);
+    device.init(SPARK_MODE_AMP);
+    SparkMessage message;
+    const byte oldChecksum = message.getPresetChecksum(toStore);
+    ByteVector checksumRequest = message.getHwChecksums(0x10)[0].data;
+    device.processSparkData(checksumRequest);
+    check(!transport.sent.empty() &&
+              transport.sent.back() == message.sendHWChecksums(
+                  0x10, {oldChecksum, oldChecksum, oldChecksum, oldChecksum})[0].data,
+          "AMP checksums match the compatibility fallback for empty slots");
+
+    std::ifstream newInput("data/AcDc.json");
+    std::ostringstream newContents;
+    newContents << newInput.rdbuf();
+    JsonDocument newDocument;
+    check(!deserializeJson(newDocument, newContents.str()), "AMP incoming preset fixture parses");
+    const Preset incomingPreset = SparkPresetJson::decode(newDocument, newContents.str());
+    const byte newChecksum = message.getPresetChecksum(incomingPreset);
+    check(newChecksum != oldChecksum, "AMP checksum fixtures are distinct");
+    for (CmdData &block : message.changePreset(incomingPreset, DIR_TO_SPARK, 0x33)) {
+        device.processSparkData(block.data);
+    }
+    check(device.selectPreset(4) && device.selectPreset(4) &&
+              device.presetControl().activePresetNum() == 2 &&
+              device.presetControl().responseMsg() == "SAVE OK",
+          "an incoming AMP preset can be saved through any empty physical slot");
+    checksumRequest = message.getHwChecksums(0x11)[0].data;
+    device.processSparkData(checksumRequest);
+    check(transport.sent.back() == message.sendHWChecksums(
+              0x11, {oldChecksum, newChecksum, newChecksum, newChecksum})[0].data,
+          "AMP checksum responses refresh after appending a preset");
 }
 
 static void testCommandQueue() {
@@ -1933,6 +2136,7 @@ int main() {
     testPresetPolling();
     testInputQueue();
     testPresetStorage();
+    testPartialPresetBanks();
     testNeoPresetChecksum();
     testPresetControlActions();
     testBackgroundHardwareReads();

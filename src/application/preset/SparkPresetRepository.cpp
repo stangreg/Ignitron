@@ -165,10 +165,6 @@ void SparkPresetRepository::initializePresetListFromFS() {
         }
     }
     if (tmpVector.size() > 0) {
-        while (tmpVector.size() < 4) {
-            Serial.println("Last bank not full, filling with last preset to get bank complete");
-            tmpVector.push_back(tmpVector.back());
-        }
         presetBanksNames.push_back(tmpVector);
     }
 
@@ -248,15 +244,27 @@ Preset SparkPresetRepository::getPreset(int bank, int pre) {
         }
 
         if (bank > presetBanksNames.size()) {
+            if (bank == 1 && presetBanksNames.empty()) return retPreset;
             Serial.println("Requested bank out of bounds.");
             return retPreset;
         }
 
+        if (!hasCustomPreset(bank, pre)) return retPreset;
         string presetFilename = presetBanksNames[bank - 1][pre - 1];
         DEBUG_PRINTF("Reading preset filename: %s\n", presetFilename.c_str());
         return readPresetFromFile(presetFilename);
     }
     return retPreset;
+}
+
+bool SparkPresetRepository::hasCustomPreset(int bank, int preset) const {
+    return bank >= 1 && bank <= static_cast<int>(presetBanksNames.size()) &&
+           preset >= 1 && preset <= static_cast<int>(presetBanksNames[bank - 1].size());
+}
+
+int SparkPresetRepository::numberOfCustomPresets() const {
+    if (presetBanksNames.empty()) return 0;
+    return (presetBanksNames.size() - 1) * PRESETS_PER_BANK + presetBanksNames.back().size();
 }
 
 pair<int, int> SparkPresetRepository::getBankPresetNumFromUUID(string uuid) {
@@ -275,11 +283,12 @@ const int SparkPresetRepository::getNumberOfBanks() const {
     return presetBanksNames.size();
 }
 
-PresetStoreResult SparkPresetRepository::storePreset(Preset newPreset, int bnk, int pre) {
+PresetStoreResult SparkPresetRepository::storePreset(Preset newPreset, int bnk, int pre,
+                                                     pair<int, int> *storedAt) {
     if (!recoverPresetLists()) {
         return STORE_PRESET_UNKNOWN_ERROR;
     }
-    if (bnk < 1 || pre < 1 || pre > PRESETS_PER_BANK) {
+    if (bnk < 1 || bnk > max(1, getNumberOfBanks()) || pre < 1 || pre > PRESETS_PER_BANK) {
         Serial.println("Invalid preset insertion position.");
         return STORE_PRESET_UNKNOWN_ERROR;
     }
@@ -299,7 +308,7 @@ PresetStoreResult SparkPresetRepository::storePreset(Preset newPreset, int bnk, 
     string filestrPresetUUID = "";
     string oldListFile;
     int lineCount = 1;
-    int insertPosition = 4 * (bnk - 1) + pre;
+    int insertPosition = min(PRESETS_PER_BANK * (bnk - 1) + pre, numberOfCustomPresets() + 1);
 
     string fileContent;
     if (!storage_.read(presetListUUIDFileName, fileContent)) {
@@ -333,7 +342,10 @@ PresetStoreResult SparkPresetRepository::storePreset(Preset newPreset, int bnk, 
         return STORE_PRESET_UNKNOWN_ERROR;
     }
     if (writePresetLists(filestrPreset, filestrPresetUUID)) {
-        Serial.printf("Successfully stored new preset to %d-%d\n", bnk, pre);
+        const int storedBank = (insertPosition - 1) / PRESETS_PER_BANK + 1;
+        const int storedPreset = (insertPosition - 1) % PRESETS_PER_BANK + 1;
+        if (storedAt) *storedAt = make_pair(storedBank, storedPreset);
+        Serial.printf("Successfully stored new preset to %d-%d\n", storedBank, storedPreset);
         initializePresetListFromFS();
         return STORE_PRESET_OK;
     }

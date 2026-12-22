@@ -77,6 +77,7 @@ public:
 
     // get a preset from saved presets
     Preset getPreset(int bank, int pre);
+    Preset getAmpCompatiblePreset(int bank, int pre);
 
     SparkPresetPoller::Action pollMissingHWPresets(uint32_t now, bool connected, bool canSend);
     void cancelHWRead() { presetPoller.cancel(); }
@@ -116,6 +117,7 @@ private:
 
     void updatePendingPreset(int bnk);
     bool setActiveHWPreset();
+    Action movePresetLooper(int direction, OperationMode mode, SubMode subMode, bool connected);
 };
 
 #endif

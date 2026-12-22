@@ -184,7 +184,8 @@ void SparkDisplayControl::showPresetName() {
         } else {
             primaryLinePreset = presetControl.activePreset;
         }
-        primaryLineText = primaryLinePreset.name;
+        primaryLineText = primaryLinePreset.isEmpty && pendingBank > 0
+            ? "Empty" : primaryLinePreset.name;
 
         // Reset scroll timer
         if (primaryLineText != previousText1_) {
@@ -241,7 +242,8 @@ void SparkDisplayControl::showFX_SecondaryName() {
             secondaryLinePreset = presetControl.activePreset;
         }
 
-        if (!(secondaryLinePreset.isEmpty) || presetControl.pendingBank > 0) {
+        if (!secondaryLinePreset.isEmpty &&
+            secondaryLinePreset.pedals.size() >= Preset::numberOfPedals) {
             // Iterate through the corresponding preset's pedals and show indicators if switched on
             for (int i = 0; i < 7; i++) { // 7 pedals, amp to be ignored
                 if (i != 3) {             // Amp is on position 3, ignore

@@ -211,7 +211,7 @@ private:
 
     // Retrieves the current preset from Spark (required for HW presets)
     void setAmpParameters();
-    void readPresetChecksums();
+    bool readPresetChecksums();
 
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)
     void handleAmpModeRequest();

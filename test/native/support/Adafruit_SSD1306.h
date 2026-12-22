@@ -8,6 +8,8 @@
 #define BLACK 0
 #define SSD1306_SWITCHCAPVCC 2
 
+extern std::string *nativeDisplayOutput;
+
 class Adafruit_SSD1306 {
 public:
     Adafruit_SSD1306(int width, int height, void *, int) : width_(width), height_(height) {}
@@ -20,6 +22,7 @@ public:
     template <typename... Args> void setTextWrap(Args...) {}
     template <typename... Args> void setTextSize(Args...) {}
     template <typename... Args> void setCursor(Args...) {}
+    void print(const char *text) { if (nativeDisplayOutput) *nativeDisplayOutput += text; }
     template <typename... Args> void print(Args...) {}
     template <typename... Args> void drawBitmap(Args...) {}
     template <typename... Args> void fillRect(Args...) {}
