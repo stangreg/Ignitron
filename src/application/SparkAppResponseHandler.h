@@ -26,7 +26,8 @@ public:
     static Result handle(OperationMode mode, SubMode subMode, byte specialMessageNumber,
                          SparkStatus &status, SparkPresetControl &presets,
                          SparkLooperControl &looper, string &message);
-    static AckResult handleAck(const AckData &ack, bool matched, SparkPresetControl &presets);
+    static AckResult handleAck(const AckData &ack, bool matched, bool presetMatched,
+                               SparkPresetControl &presets);
 };
 
 #endif

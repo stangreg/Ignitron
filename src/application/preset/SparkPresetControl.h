@@ -40,8 +40,13 @@ public:
 
     void updatePendingWithActive();
     void updateActiveWithPendingPreset();
-    void beginPresetChange() { presetChangePending_ = true; }
-    void cancelPresetChange() { presetChangePending_ = false; }
+    bool prepareHardwarePreset(int preset);
+    void beginPresetChange(bool custom);
+    void cancelPresetChange() {
+        presetChangePending_ = false;
+        selectionCommandPending_ = false;
+        commandedPreset_ = {};
+    }
     bool presetChangePending() const { return presetChangePending_; }
 
     bool readLastPresetFromFile(int &presetNum);
@@ -90,6 +95,11 @@ private:
     // PRESET variables
     SparkPresetSelection selection_;
     bool presetChangePending_ = false;
+    bool selectionCommandPending_ = false;
+    Preset commandedPreset_;
+    int commandedBank_ = 0;
+    int commandedPresetNum_ = 0;
+    int commandedHWBank_ = 0;
     bool allHWPresetsAvailable_ = false;
     const string lastPresetFileNamePrefix = "/LastPreset";
 
@@ -117,6 +127,7 @@ private:
 
     void updatePendingPreset(int bnk);
     bool setActiveHWPreset();
+    bool pendingMatchesActive() const;
     Action movePresetLooper(int direction, OperationMode mode, SubMode subMode, bool connected);
 };
 

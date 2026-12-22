@@ -1071,6 +1071,294 @@ static void testBackgroundHardwareReads() {
     nativeMillis = 0;
 }
 
+static void testStartupPresetSelection() {
+    std::ifstream oldInput("data/DookieSoundGreenDay.json");
+    std::ifstream newInput("data/AcDc.json");
+    std::ostringstream oldContents;
+    std::ostringstream newContents;
+    oldContents << oldInput.rdbuf();
+    newContents << newInput.rdbuf();
+    JsonDocument oldDocument;
+    JsonDocument newDocument;
+    check(!deserializeJson(oldDocument, oldContents.str()) &&
+              !deserializeJson(newDocument, newContents.str()),
+          "startup preset fixtures parse");
+    Preset oldPreset = SparkPresetJson::decode(oldDocument, oldContents.str());
+    Preset newPreset = SparkPresetJson::decode(newDocument, newContents.str());
+    check(!oldPreset.isEmpty && !newPreset.isEmpty && oldPreset.name != newPreset.name,
+          "startup fixtures contain distinct valid presets");
+    SparkMessage encoder;
+
+    for (bool responseBeforeAck : {true, false}) {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = newContents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
+        storage.files["/HW2_.json"] = newContents.str();
+        storage.files["/LastPreset_.txt"] = "0 2";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
+                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
+        app.processSparkData(ampName);
+        check(app.getCurrentPresetFromSpark(), "startup current-preset query starts");
+        const byte oldRequest = transport.sent.back()[18];
+        ByteVector checksum = encoder.sendHWChecksums(0x71, {0, newPreset.checksum, 0, 0})[0].data;
+        app.processSparkData(checksum);
+        const byte selectionRequest = transport.sent.back()[18];
+        check(selectionRequest != oldRequest && app.presetControl().pendingPresetNum() == 2,
+              "checksum response starts restoring the saved hardware preset");
+        const auto deliverOld = [&]() {
+            for (CmdData &block : encoder.changePreset(oldPreset, DIR_FROM_SPARK, oldRequest))
+                app.processSparkData(block.data);
+        };
+        if (responseBeforeAck) {
+            deliverOld();
+            app.checkForUpdates();
+            check(app.presetControl().pendingBank() == 0 &&
+                      app.presetControl().pendingPresetNum() == 2,
+                  "an older current response does not cancel the pending restore");
+        }
+        ByteVector ack = protocolFrame(selectionRequest, 0x04, 0x38, {});
+        app.processSparkData(ack);
+        if (!responseBeforeAck) deliverOld();
+        app.checkForUpdates();
+        check(app.presetControl().activeBank() == 0 && app.presetControl().activePresetNum() == 2 &&
+                  app.presetControl().activePreset().name == newPreset.name &&
+                  storage.files["/LastPreset_.txt"] == "0 2",
+              "restoration retains the selected hardware name and location in either response order");
+    }
+
+    {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/PresetList.txt"] = "";
+        storage.files["/PresetListUUIDs.txt"] = "";
+        storage.files["/LastPreset_.txt"] = "0 2";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        check(app.getCurrentPresetFromSpark(), "uncached restore starts with a current-preset query");
+        const byte oldRequest = transport.sent.back()[18];
+        ByteVector checksum = encoder.sendHWChecksums(0x71, {0, 0, 0, 0})[0].data;
+        app.processSparkData(checksum);
+        const byte selectionRequest = transport.sent.back()[18];
+        ByteVector ack = protocolFrame(selectionRequest, 0x04, 0x38, {});
+        app.processSparkData(ack);
+        check(app.presetControl().activePresetNum() == 2 && app.presetControl().activePreset().isEmpty,
+              "an uncached restore keeps its confirmed location while requesting the preset");
+        for (CmdData &block : encoder.changePreset(oldPreset, DIR_FROM_SPARK, oldRequest))
+            app.processSparkData(block.data);
+        const size_t sentBeforeFreshRequest = transport.sent.size();
+        app.checkForUpdates();
+        check(transport.sent.size() > sentBeforeFreshRequest &&
+                  transport.sent.back() == encoder.getCurrentPreset(transport.sent.back()[18], -1)[0].data,
+              "a fresh current-preset query follows the stale response");
+        const byte freshRequest = transport.sent.back()[18];
+        for (CmdData &block : encoder.changePreset(newPreset, DIR_FROM_SPARK, freshRequest))
+            app.processSparkData(block.data);
+        app.checkForUpdates();
+        check(app.presetControl().activePresetNum() == 2 &&
+                  app.presetControl().activePreset().name == newPreset.name &&
+                  storage.files["/LastPreset_.txt"] == "0 2",
+              "a fresh response fills the uncached restored preset without changing its location");
+    }
+
+    for (bool responseBeforeAck : {true, false}) {
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = newContents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
+        storage.files["/HW2_.json"] = oldContents.str();
+        storage.files["/LastPreset_.txt"] = "1 1";
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
+                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
+        app.processSparkData(ampName);
+        check(app.getCurrentPresetFromSpark(), "custom restore starts with a current-preset query");
+        const byte oldRequest = transport.sent.back()[18];
+        ByteVector checksum = encoder.sendHWChecksums(0x71, {0, oldPreset.checksum, 0, 0})[0].data;
+        app.processSparkData(checksum);
+        const byte customRequest = transport.sent.back()[18];
+        const auto deliverOld = [&]() {
+            for (CmdData &block : encoder.changePreset(oldPreset, DIR_FROM_SPARK, oldRequest))
+                app.processSparkData(block.data);
+        };
+        if (responseBeforeAck) {
+            deliverOld();
+            app.checkForUpdates();
+        }
+        check(app.presetControl().pendingBank() == 1 && app.presetControl().pendingPresetNum() == 1,
+              "an older response preserves a pending custom restore");
+        const vector<CmdData> blocks = encoder.changePreset(newPreset, DIR_TO_SPARK, customRequest);
+        for (size_t i = 1; i < blocks.size(); ++i) {
+            ByteVector ack = protocolFrame(customRequest, 0x05, 0x01, {});
+            app.processSparkData(ack);
+        }
+        ByteVector customAck = protocolFrame(customRequest, 0x04, 0x01, {});
+        app.processSparkData(customAck);
+        const byte activateRequest = transport.sent.back()[18];
+        ByteVector activateAck = protocolFrame(activateRequest, 0x04, 0x38, {});
+        app.processSparkData(activateAck);
+        if (!responseBeforeAck) deliverOld();
+        app.checkForUpdates();
+        check(app.presetControl().activeBank() == 1 && app.presetControl().activePresetNum() == 1 &&
+                  app.presetControl().activePreset().name == newPreset.name &&
+                  storage.files["/LastPreset_.txt"] == "1 1",
+              "custom restoration confirms and persists the requested preset");
+        newPreset.presetNumber = 0;
+        for (CmdData &block : encoder.changePreset(newPreset, DIR_FROM_SPARK, 0xEE))
+            app.processSparkData(block.data);
+        app.checkForUpdates();
+        check(app.presetControl().activeBank() == 1 && app.presetControl().activePresetNum() == 1 &&
+                  app.presetControl().activePreset().name == newPreset.name,
+              "a hardware cache entry sharing a UUID cannot relabel a custom preset");
+        ByteVector hardwareChange = protocolFrame(0x72, 0x03, 0x38, {0, 1});
+        app.processSparkData(hardwareChange);
+        app.checkForUpdates();
+        check(app.presetControl().activeBank() == 0 && app.presetControl().activePresetNum() == 2 &&
+                  app.presetControl().activePreset().name == oldPreset.name &&
+                  app.presetControl().pendingPreset().name == oldPreset.name,
+              "an amp-side hardware selection reads the hardware cache after a custom preset");
+        app.resetStatus();
+        check(app.presetControl().activePreset().isEmpty && app.presetControl().pendingPreset().isEmpty &&
+                  app.presetControl().activePresetNum() == 0,
+              "reconnect clears the previous amp's preset and location");
+    }
+    {
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = newContents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
+        storage.files["/HW6_.json"] = oldContents.str();
+        storage.files["/LastPreset_.txt"] = "0 6";
+        SparkStatus status;
+        SparkPresetControl presets(status, storage);
+        presets.init(SPARK_MODE_APP);
+        presets.setAmpParameters(AMP_NAME_SPARK_2);
+        int slot = 0;
+        check(presets.readLastPresetFromFile(slot) && slot == 2 && presets.pendingHWBank() == 1 &&
+                  presets.activeHWBank() == 0,
+              "Spark 2 restoration sets the pending hardware bank without changing the active bank");
+        check(presets.switchPreset(slot, true, SPARK_MODE_APP).presetNumber == 6,
+              "Spark 2 restoration requests the absolute hardware slot");
+        presets.beginPresetChange(false);
+        check(!presets.updateFromSparkResponseACK() && presets.activeHWBank() == 1 &&
+                  presets.activePreset().name == oldPreset.name && presets.writeCurrentPresetToFile() &&
+                  storage.files["/LastPreset_.txt"] == "0 6",
+              "Spark 2 hardware selection uses and persists the second hardware bank");
+        presets.increaseBank(SPARK_MODE_APP);
+        check(presets.switchPreset(1, false, SPARK_MODE_APP).type ==
+                  SparkPresetControl::Action::CHANGE_CUSTOM,
+              "a custom preset can follow the second hardware bank");
+        presets.beginPresetChange(true);
+        presets.updateFromSparkResponseACK();
+        check(presets.writeCurrentPresetToFile() && storage.files["/LastPreset_.txt"] == "1 1",
+              "custom preset persistence does not include the previous hardware bank offset");
+        storage.files["/LastPreset_.txt"] = "1 6";
+        check(!presets.readLastPresetFromFile(slot), "invalid custom restore slots are rejected");
+    }
+    {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/one.json"] = newContents.str();
+        storage.files["/PresetList.txt"] = "one.json\n";
+        storage.files["/PresetListUUIDs.txt"] = "one.json " + newPreset.uuid + "\n";
+        storage.files["/HW2_.json"] = oldContents.str();
+        storage.files["/HW3_.json"] = newContents.str();
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
+                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
+        app.processSparkData(ampName);
+        check(app.switchPreset(2, true), "first hardware selection starts");
+        const byte first = transport.sent.back()[18];
+        check(app.switchPreset(3, true), "second hardware selection starts without waiting");
+        const byte second = transport.sent.back()[18];
+        ByteVector firstAck = protocolFrame(first, 0x04, 0x38, {});
+        app.processSparkData(firstAck);
+        check(app.presetControl().activePresetNum() == 0 && !storage.exists("/LastPreset_.txt"),
+              "an older acknowledgment cannot confirm or persist a newer selection");
+        app.changeBank(true);
+        ByteVector secondAck = protocolFrame(second, 0x04, 0x38, {});
+        app.processSparkData(secondAck);
+        check(app.presetControl().activeBank() == 0 && app.presetControl().activePresetNum() == 3 &&
+                  app.presetControl().activePreset().name == newPreset.name &&
+                  app.presetControl().pendingBank() == 1 &&
+                  storage.files["/LastPreset_.txt"] == "0 3",
+              "an acknowledgment confirms the commanded preset while preserving a later bank preview");
+    }
+    {
+        MemoryPresetStorage storage;
+        storage.files["/PresetList.txt"] = "";
+        storage.files["/PresetListUUIDs.txt"] = "";
+        storage.files["/HW2_.json"] = newContents.str();
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
+                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
+        app.processSparkData(ampName);
+        check(app.switchPreset(2, true), "hardware selection starts before a current query");
+        const byte selectionRequest = transport.sent.back()[18];
+        check(app.getCurrentPresetFromSpark(), "current query can start while selection awaits acknowledgment");
+        const byte oldRequest = transport.sent.back()[18];
+        ByteVector ack = protocolFrame(selectionRequest, 0x04, 0x38, {});
+        app.processSparkData(ack);
+        for (CmdData &block : encoder.changePreset(oldPreset, DIR_FROM_SPARK, oldRequest))
+            app.processSparkData(block.data);
+        app.checkForUpdates();
+        check(app.presetControl().activePresetNum() == 2 &&
+                  app.presetControl().activePreset().name == newPreset.name,
+              "a query started before selection confirmation cannot overwrite the confirmed preset");
+    }
+    {
+        nativeMillis = 0;
+        MemoryPresetStorage storage;
+        storage.files["/PresetList.txt"] = "";
+        storage.files["/PresetListUUIDs.txt"] = "";
+        storage.files["/HW2_.json"] = newContents.str();
+        FakeTransport transport;
+        FakePlatform platform;
+        FakeInputPort incoming;
+        SparkDataControl app(transport, platform, incoming, storage);
+        app.init(SPARK_MODE_APP);
+        ByteVector ampName = protocolFrame(0x70, 0x03, 0x11,
+                                          {7, 0xA8, 'S', 'p', 'a', 'r', 'k', ' ', '4', '0'});
+        app.processSparkData(ampName);
+        check(app.getCurrentPresetFromSpark(), "current-preset query starts before timing out");
+        const byte timedOut = transport.sent.back()[18];
+        nativeMillis = SparkPresetPoller::RESPONSE_TIMEOUT_MS;
+        app.checkForUpdates();
+        check(app.switchPreset(2, true), "selection remains responsive after a query timeout");
+        const byte selectionRequest = transport.sent.back()[18];
+        ByteVector ack = protocolFrame(selectionRequest, 0x04, 0x38, {});
+        app.processSparkData(ack);
+        for (CmdData &block : encoder.changePreset(oldPreset, DIR_FROM_SPARK, timedOut))
+            app.processSparkData(block.data);
+        app.checkForUpdates();
+        check(app.presetControl().activePresetNum() == 2 &&
+                  app.presetControl().activePreset().name == newPreset.name,
+              "a timed-out current-preset response cannot overwrite a later selection");
+    }
+    nativeMillis = 0;
+}
+
 #if defined(ENABLE_BATTERY_STATUS_INDICATOR) && BATTERY_TYPE == BATTERY_TYPE_AMP
 static void testBatteryMonitor() {
     SparkBatteryMonitor battery;
@@ -1606,6 +1894,14 @@ static void testDisplayEvents() {
     nativeDisplayOutput = nullptr;
     check(rendered.find("Empty") != string::npos,
           "an empty pending custom slot is displayed without accessing missing pedals");
+    state.preset.pendingBank = 0;
+    state.preset.activePresetNum = 0;
+    rendered.clear();
+    nativeDisplayOutput = &rendered;
+    display.update(state);
+    nativeDisplayOutput = nullptr;
+    check(rendered.find("--") != string::npos,
+          "an unknown startup selection is displayed without claiming a hardware bank");
     state.status.volumeChanged = false;
     response = "Saved";
     nativeMillis += 5000;
@@ -2140,6 +2436,7 @@ int main() {
     testNeoPresetChecksum();
     testPresetControlActions();
     testBackgroundHardwareReads();
+    testStartupPresetSelection();
     testAmpResponder();
     testPresentation();
     testLedController();

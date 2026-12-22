@@ -18,6 +18,7 @@
 #include "SparkLooperCommands.h"
 
 #include <Arduino.h>
+#include <bitset>
 #include <stdexcept>
 #include <vector>
 
@@ -183,6 +184,10 @@ private:
     bool currentPresetRequestDeferred_ = false;
     byte currentPresetRequestNumber_ = 0;
     uint32_t currentPresetRequestStarted_ = 0;
+    bool currentPresetRequestNumberValid_ = false;
+    std::bitset<256> staleCurrentPresetRequests_;
+    byte presetChangeNumber_ = 0;
+    bool presetChangeNumberValid_ = false;
 
     // static LooperSetting *looperSetting_;
 

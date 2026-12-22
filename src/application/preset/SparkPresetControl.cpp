@@ -63,10 +63,11 @@ SparkPresetPoller::Action SparkPresetControl::pollMissingHWPresets(uint32_t now,
 void SparkPresetControl::resetStatus() {
 
     presetPoller.cancel();
-    presetRepository.initHWPresets();
     presetRepository.numberOfHWBanks() = 1;
-    selection_.activePresetNum_ = selection_.pendingPresetNum_ = 1;
-    selection_.activeHWBank_ = selection_.activeBank_ = selection_.pendingHWBank_ = selection_.pendingBank_ = 0;
+    presetRepository.initHWPresets();
+    selection_ = {};
+    cancelPresetChange();
+    allHWPresetsAvailable_ = false;
 }
 
 bool SparkPresetControl::checkForUpdates(int operationMode) {
@@ -88,8 +89,9 @@ bool SparkPresetControl::checkForUpdates(int operationMode) {
         (operationMode == SPARK_MODE_APP)) {
 
         DEBUG_PRINTLN("Preset has changed, updating active with current preset");
+        const bool updatePending = pendingMatchesActive() && !selectionCommandPending_;
         selection_.activePreset_ = statusObject.currentPreset();
-        updatePendingWithActive();
+        if (updatePending) selection_.pendingPreset_ = selection_.activePreset_;
         /*
         selection_.pendingPreset_ = statusObject.currentPreset();
         updateActiveWithPendingPreset();
@@ -101,6 +103,33 @@ bool SparkPresetControl::checkForUpdates(int operationMode) {
 
 void SparkPresetControl::updateActiveWithPendingPreset() {
     selection_.confirm();
+}
+
+bool SparkPresetControl::prepareHardwarePreset(int preset) {
+    if (preset < 1 || preset > presetRepository.numberOfHWBanks() * PRESETS_PER_BANK) {
+        Serial.println("Requested hardware preset out of bounds.");
+        return false;
+    }
+    selection_.pendingBank_ = 0;
+    selection_.pendingHWBank_ = (preset - 1) / PRESETS_PER_BANK;
+    selection_.pendingPresetNum_ = (preset - 1) % PRESETS_PER_BANK + 1;
+    selection_.pendingPreset_ = presetRepository.getPreset(0, preset);
+    return true;
+}
+
+void SparkPresetControl::beginPresetChange(bool custom) {
+    commandedPreset_ = selection_.pendingPreset_;
+    commandedBank_ = selection_.pendingBank_;
+    commandedPresetNum_ = selection_.pendingPresetNum_;
+    commandedHWBank_ = selection_.pendingHWBank_;
+    selectionCommandPending_ = true;
+    presetChangePending_ = custom;
+}
+
+bool SparkPresetControl::pendingMatchesActive() const {
+    return selection_.pendingBank_ == selection_.activeBank_ &&
+           selection_.pendingPresetNum_ == selection_.activePresetNum_ &&
+           (selection_.pendingBank_ != 0 || selection_.pendingHWBank_ == selection_.activeHWBank_);
 }
 
 void SparkPresetControl::setAmpParameters(string ampName) {
@@ -158,7 +187,8 @@ void SparkPresetControl::validateChecksums(vector<byte> checksums) {
 
 void SparkPresetControl::updatePendingPreset(int bnk) {
     int presetNum = selection_.activePresetNum_ == 0 ? 1 : selection_.activePresetNum_;
-    selection_.pendingPreset_ = getPreset(bnk, presetNum);
+    const int cachePresetNum = bnk == 0 ? presetNum + selection_.pendingHWBank_ * PRESETS_PER_BANK : presetNum;
+    selection_.pendingPreset_ = getPreset(bnk, cachePresetNum);
     selection_.pendingPresetNum_ = presetNum;
 }
 
@@ -168,7 +198,8 @@ void SparkPresetControl::updatePendingWithActive() {
 
 bool SparkPresetControl::setActiveHWPreset() {
 
-    selection_.activePreset_ = presetRepository.getPreset(selection_.pendingBank_, selection_.pendingPresetNum_);
+    selection_.activePreset_ = presetRepository.getPreset(
+        selection_.pendingBank_, selection_.pendingPresetNum_ + selection_.pendingHWBank_ * PRESETS_PER_BANK);
     selection_.activePresetNum_ = selection_.pendingPresetNum_;
     selection_.activeHWBank_ = selection_.pendingHWBank_;
     if (selection_.activePreset_.isEmpty) {
@@ -227,10 +258,6 @@ SparkPresetControl::Action SparkPresetControl::switchPreset(int pre, bool isInit
             // Switch to custom preset
             else {
                 Serial.printf("Changing to preset %02d-%d...", bnk, pre);
-                if (selection_.activePreset_.isEmpty) {
-                    Serial.println("Active preset empty, initializing.");
-                    selection_.activePreset_ = selection_.pendingPreset_;
-                }
                 action.type = Action::CHANGE_CUSTOM;
 
             } // Else (custom preset)
@@ -242,19 +269,18 @@ SparkPresetControl::Action SparkPresetControl::switchPreset(int pre, bool isInit
 bool SparkPresetControl::updateFromSparkResponseHWPreset(int presetNum) {
 
     // selection_.activePreset_ = statusObject.currentPreset();
-    Preset newPreset = presetRepository.getPreset(selection_.activeBank_, presetNum);
+    Preset newPreset = presetRepository.getPreset(0, presetNum);
     if (newPreset.isEmpty) {
         Serial.println("Preset number changed, preset not cached, getting current preset from Spark");
     }
     // In case there are more than (PRESETS_PER_BANK) HW Presets, we have to calculate modulo (for internal display);
     selection_.activePresetNum_ = ((presetNum - 1) % PRESETS_PER_BANK) + 1;
-    selection_.activeBank_ = selection_.pendingBank_ = 0;
+    selection_.activeBank_ = 0;
     // calculate current HW bank
     selection_.activeHWBank_ = (presetNum - 1) / PRESETS_PER_BANK;
     selection_.activePreset_ = newPreset;
 
-    selection_.pendingPresetNum_ = selection_.activePresetNum_;
-    selection_.pendingHWBank_ = selection_.activeHWBank_;
+    if (!selectionCommandPending_) selection_.revert();
     return newPreset.isEmpty;
     /* TODO: IMPORTANT: When preset is changed at AMP (0338), we need to read the current preset and update the bank/preset.
                 If preset number was requested by us (0310), we need to compare if the current preset is the same as the number of the current HW preset number.
@@ -279,7 +305,7 @@ void SparkPresetControl::toggleFX(Pedal receivedEffect) {
             DEBUG_PRINTF("activePreset after: %s, Status: %s\n", pdl.name.c_str(), pdl.isOn ? "on" : "off");
         }
     }
-    updatePendingWithActive();
+    if (pendingMatchesActive() && !selectionCommandPending_) selection_.pendingPreset_ = selection_.activePreset_;
 }
 
 void SparkPresetControl::switchFXOnOff(const string fxName, bool onOff) {
@@ -304,27 +330,15 @@ void SparkPresetControl::updateFromSparkResponsePreset(bool isSpecial) {
     // if ((selection_.activePresetNum_ == presetNumber && selection_.pendingBank_ == 0) || !isSpecial) {
     if (!isSpecial) {
         DEBUG_PRINTLN("Updating activePreset...");
+        const bool updatePending = pendingMatchesActive() && !selectionCommandPending_;
         selection_.activePreset_ = statusObject.currentPreset();
-        updatePendingWithActive();
+        if (updatePending) selection_.pendingPreset_ = selection_.activePreset_;
     }
     if (isSpecial) {
         DEBUG_PRINTF("Storing preset %d into cache.\n", presetNumber + 1);
         presetRepository.insertHWPreset(presetNumber, receivedPreset);
-        statusObject.resetPresetUpdateFlag();
-        // TODO: Check if everything works without backward searching presets in non-special mode
-        string uuid = selection_.activePreset_.uuid;
-        pair<int, int> bankPreset = presetRepository.getBankPresetNumFromUUID(uuid);
-        int checkPresetNum = std::get<1>(bankPreset);
-        if (checkPresetNum != 0) {
-            selection_.activeBank_ = std::get<0>(bankPreset);
-            selection_.activePresetNum_ = ((checkPresetNum - 1) % PRESETS_PER_BANK) + 1;
-            if (selection_.activeBank_ == 0) {
-                selection_.activeHWBank_ = (checkPresetNum - 1) / PRESETS_PER_BANK;
-            }
-        } else {
-            Serial.println("Preset not found, not changing.");
-        }
     }
+    statusObject.resetPresetUpdateFlag();
 }
 
 void SparkPresetControl::updateFromSparkResponseAmpPreset(char *presetJson) {
@@ -336,14 +350,20 @@ void SparkPresetControl::updateFromSparkResponseAmpPreset(char *presetJson) {
 }
 
 bool SparkPresetControl::updateFromSparkResponseACK() {
-    bool requestCurrent = false;
-    if (selection_.pendingBank_ == 0) {
-        requestCurrent = setActiveHWPreset();
-        // updatePendingWithActive();
-    } // else {
-    updateActiveWithPendingPreset();
-    return requestCurrent;
-    //}
+    const bool pendingIsCommanded = selection_.pendingBank_ == commandedBank_ &&
+        selection_.pendingPresetNum_ == commandedPresetNum_ &&
+        (commandedBank_ != 0 || selection_.pendingHWBank_ == commandedHWBank_);
+    selection_.activeBank_ = commandedBank_;
+    selection_.activePresetNum_ = commandedPresetNum_;
+    selection_.activeHWBank_ = commandedHWBank_;
+    selection_.activePreset_ = commandedPreset_;
+    if (commandedBank_ == 0 && selection_.activePreset_.isEmpty) {
+        selection_.activePreset_ = presetRepository.getPreset(
+            0, commandedPresetNum_ + commandedHWBank_ * PRESETS_PER_BANK);
+    }
+    if (pendingIsCommanded) selection_.pendingPreset_ = selection_.activePreset_;
+    selectionCommandPending_ = false;
+    return commandedBank_ == 0 && selection_.activePreset_.isEmpty;
 }
 
 SparkPresetControl::Action SparkPresetControl::increasePresetLooper(OperationMode mode, SubMode subMode, bool connected) {
@@ -450,7 +470,9 @@ bool SparkPresetControl::readLastPresetFromFile(int &selectedPresetNum) {
 
     int bank;
     int presetNum;
-    if (!(fileStream >> bank >> presetNum) || bank < 0 || presetNum < 1) {
+    if (!(fileStream >> bank >> presetNum) || bank < 0 || presetNum < 1 ||
+        (bank == 0 && presetNum > presetRepository.numberOfHWBanks() * PRESETS_PER_BANK) ||
+        (bank > 0 && !presetRepository.hasCustomPreset(bank, presetNum))) {
         Serial.println("Invalid last preset file.");
         return false;
     }
@@ -458,7 +480,7 @@ bool SparkPresetControl::readLastPresetFromFile(int &selectedPresetNum) {
     // In case there are more than (PRESETS_PER_BANK) HW Presets, we have to calculate modulo (for internal display);
     selection_.pendingPresetNum_ = ((presetNum - 1) % PRESETS_PER_BANK) + 1;
     // calculate current HW bank
-    selection_.activeHWBank_ = (presetNum - 1) / PRESETS_PER_BANK;
+    if (bank == 0) selection_.pendingHWBank_ = (presetNum - 1) / PRESETS_PER_BANK;
     selectedPresetNum = selection_.pendingPresetNum_;
     return true;
 }
@@ -468,7 +490,12 @@ bool SparkPresetControl::writeCurrentPresetToFile() {
     // Serial.println("Saving preset to last preset file.");
 
     // in case of multiple HW banks, calculate "real" preset number
-    int currentPresetNum = selection_.activeHWBank_ * PRESETS_PER_BANK + selection_.activePresetNum_;
+    if (selection_.activePresetNum_ < 1 || selection_.activePresetNum_ > PRESETS_PER_BANK) {
+        Serial.println("Cannot save an unknown preset selection.");
+        return false;
+    }
+    int currentPresetNum = selection_.activePresetNum_;
+    if (selection_.activeBank_ == 0) currentPresetNum += selection_.activeHWBank_ * PRESETS_PER_BANK;
     string currentPresetString = to_string(selection_.activeBank_) + " " + to_string(currentPresetNum);
     DEBUG_PRINTF("Preset cached: %s\n", currentPresetString.c_str());
 

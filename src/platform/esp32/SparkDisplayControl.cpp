@@ -108,7 +108,8 @@ void SparkDisplayControl::showBankAndPresetNum() {
     selBankStr << pendingBank;
 
     ostringstream selPresetStr;
-    selPresetStr << presetControl.activePresetNum;
+    if (presetControl.activePresetNum == 0) selPresetStr << "-";
+    else selPresetStr << presetControl.activePresetNum;
 
     // Bank number display
     string bankDisplay = "";
@@ -121,6 +122,10 @@ void SparkDisplayControl::showBankAndPresetNum() {
             bankDisplay = "HW";
         } else {
             bankDisplay = "H" + to_string(presetControl.pendingHWBank + 1);
+        }
+        if (state_->operationMode == SPARK_MODE_APP && presetControl.activePresetNum == 0 &&
+            pendingBank == presetControl.activeBank && presetControl.pendingHWBank == presetControl.activeHWBank) {
+            bankDisplay = "--";
         }
     }
 
@@ -149,7 +154,8 @@ void SparkDisplayControl::showPresetName() {
     int rectColor;
     int textColor;
     // Show preset name inverted if it is not the currently selected one
-    if (pendingBank == activeBank && presetEditMode != PRESET_EDIT_DELETE) {
+    if (pendingBank == activeBank && (pendingBank != 0 || pendingHWBank == activeHWBank) &&
+        presetEditMode != PRESET_EDIT_DELETE) {
         rectColor = BLACK;
         textColor = WHITE;
     } else {

@@ -8,6 +8,10 @@
 class SparkStreamReader;
 
 class SparkProtocolEvent {
+public:
+    MessageType type() const { return type_; }
+    byte number() const { return number_; }
+
 private:
     friend class SparkStreamReader;
     friend class SparkStatus;

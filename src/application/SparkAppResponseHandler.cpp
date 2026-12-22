@@ -32,6 +32,7 @@ SparkAppResponseHandler::Result SparkAppResponseHandler::handle(
             if (number != specialMessageNumber && presetNumber >= 1 && presetNumber <= maximum &&
                 presets.updateFromSparkResponseHWPreset(presetNumber))
                 result.action = REQUEST_CURRENT_PRESET;
+            status.resetPresetNumberUpdateFlag();
             printMessage = true;
             break;
         }
@@ -91,15 +92,15 @@ SparkAppResponseHandler::Result SparkAppResponseHandler::handle(
 }
 
 SparkAppResponseHandler::AckResult SparkAppResponseHandler::handleAck(
-    const AckData &ack, bool matched, SparkPresetControl &presets) {
+    const AckData &ack, bool matched, bool presetMatched, SparkPresetControl &presets) {
     AckResult result;
     if (ack.cmd == 0x05) {
         result.pump = matched && ack.subcmd == 0x01;
     } else if (ack.cmd == 0x04) {
         result.pump = matched;
         if (ack.subcmd == 0x01) {
-            result.confirmPreset = matched && presets.presetChangePending();
-        } else if (ack.subcmd == 0x38) {
+            result.confirmPreset = matched && presetMatched && presets.presetChangePending();
+        } else if (ack.subcmd == 0x38 && presetMatched) {
             result.requestCurrentPreset = presets.updateFromSparkResponseACK();
             result.savePreset = true;
         } else if (ack.subcmd == 0x15) {
