@@ -1,0 +1,12 @@
+{"PresetNumber": 127, "UUID": "B29B6AAA-8005-4868-ADED-D8E6971CB5B4", 
+"Name": "Basket Case ", "Version": "0.7", "Description": "", "Icon": "icon.png", "BPM": 120.0000, 
+"Pedals": [
+{"Name": "bias.noisegate", "IsOn": true, "Parameters":[0.4789, 0.4836, 1.0000]}, 
+{"Name": "Compressor", "IsOn": true, "Parameters":[0.6296, 0.6660]}, 
+{"Name": "DistortionTS9", "IsOn": true, "Parameters":[0.0425, 0.4830, 0.8484, 0.0000]}, 
+{"Name": "BE101", "IsOn": true, "Parameters":[0.2995, 0.7257, 0.6494, 0.5373, 0.8182]}, 
+{"Name": "Flanger", "IsOn": false, "Parameters":[0.4138, 1.0000, 0.6552]}, 
+{"Name": "DelayMono", "IsOn": false, "Parameters":[0.0929, 0.1652, 0.5093, 0.6000, 1.0000]}, 
+{"Name": "bias.reverb", "IsOn": true, "Parameters":[0.0711, 0.3714, 0.5964, 0.3607, 0.6429, 0.3393, 0.4000, 1.0000]}],
+"Checksum": "CA"
+}

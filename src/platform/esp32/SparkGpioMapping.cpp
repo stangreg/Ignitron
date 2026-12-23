@@ -1,0 +1,128 @@
+#include "SparkGpioMapping.h"
+
+PresetLedButtonNum SparkGpioMapping::getButtonNumber(ButtonGpio btnGpio) {
+
+    switch (btnGpio) {
+    case BUTTON_PRESET1_GPIO:
+        return PRESET1_NUM;
+        break;
+    case BUTTON_PRESET2_GPIO:
+        return PRESET2_NUM;
+        break;
+    case BUTTON_PRESET3_GPIO:
+        return PRESET3_NUM;
+        break;
+    case BUTTON_PRESET4_GPIO:
+        return PRESET4_NUM;
+        break;
+    case BUTTON_BANK_DOWN_GPIO:
+        return BANK_DOWN_NUM;
+        break;
+    case BUTTON_BANK_UP_GPIO:
+        return BANK_UP_NUM;
+        break;
+    default:
+        return INVALID_PRESET_BUTTON_NUM;
+    }
+}
+
+FxType SparkGpioMapping::getFXIndexFromBtnGpio(ButtonGpio btnGpio) {
+    switch (btnGpio) {
+    case BUTTON_NOISEGATE_GPIO:
+        return INDEX_FX_NOISEGATE;
+        break;
+    case BUTTON_COMP_GPIO:
+        return INDEX_FX_COMP;
+        break;
+    case BUTTON_DRIVE_GPIO:
+        return INDEX_FX_DRIVE;
+        break;
+    case BUTTON_MOD_GPIO:
+        return INDEX_FX_MOD;
+        break;
+    case BUTTON_DELAY_GPIO:
+        return INDEX_FX_DELAY;
+        break;
+    case BUTTON_REVERB_GPIO:
+        return INDEX_FX_REVERB;
+        break;
+    default:
+        return INDEX_FX_INVALID;
+    }
+}
+
+LedGpio SparkGpioMapping::getLedGpio(int btnNumber, bool fxMode) {
+    if (!fxMode) { // Preset mode LEDs
+        switch (btnNumber) {
+        case 1:
+            return LED_PRESET1_GPIO;
+            break;
+        case 2:
+            return LED_PRESET2_GPIO;
+            break;
+        case 3:
+            return LED_PRESET3_GPIO;
+            break;
+        case 4:
+            return LED_PRESET4_GPIO;
+            break;
+        case 5:
+            return LED_BANK_DOWN_GPIO;
+            break;
+        case 6:
+            return LED_BANK_UP_GPIO;
+            break;
+        default:
+            return LED_GPIO_INVALID;
+        }
+    } else { // FX Mode LEDs
+        switch (btnNumber) {
+        case 1:
+            return LED_DRIVE_GPIO;
+            break;
+        case 2:
+            return LED_MOD_GPIO;
+            break;
+        case 3:
+            return LED_DELAY_GPIO;
+            break;
+        case 4:
+            return LED_REVERB_GPIO;
+            break;
+        case 5:
+            return LED_NOISEGATE_GPIO;
+            break;
+        case 6:
+            return LED_COMP_GPIO;
+            break;
+        default:
+            return LED_GPIO_INVALID;
+        }
+    }
+}
+
+FxType SparkGpioMapping::getFXIndexFromButtonNumber(FxLedButtonNumber btnNumber) {
+    switch (btnNumber) {
+    case NOISEGATE_NUM:
+        return INDEX_FX_NOISEGATE;
+        break;
+    case COMP_NUM:
+        return INDEX_FX_COMP;
+        break;
+    case DRIVE_NUM:
+        return INDEX_FX_DRIVE;
+        break;
+    case MOD_NUM:
+        return INDEX_FX_MOD;
+        break;
+    case DELAY_NUM:
+        return INDEX_FX_DELAY;
+        break;
+    case REVERB_NUM:
+        return INDEX_FX_REVERB;
+        break;
+    default:
+        return INDEX_FX_INVALID;
+    }
+}
+

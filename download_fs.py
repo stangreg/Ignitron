@@ -5,19 +5,18 @@
 # License: Apache
 # Expanded from functionality provided by PlatformIO's espressif32 and espressif8266 platforms, credited below.
 # This script provides functions to download the filesystem (LittleFS) from a running ESP32 / ESP8266
-# over the serial bootloader using esptool.py, and mklittlefs for extracting.
+# over the serial bootloader using esptool.py, and littlefs-python for extracting.
 # run by either using the VSCode task "Custom" -> "Download Filesystem"
 # or by doing 'pio run -t downloadfs' (with optional '-e <environment>') from the commandline.
 # output will be saved, by default, in the "unpacked_fs" of the project.
 # this folder can be changed by writing 'custom_unpack_dir = some_other_dir' in the corresponding platformio.ini
 # environment.
 import re
-import sys
-from os.path import isfile, join
+from os.path import join
 from enum import Enum
 import os
 import subprocess
-import shutil
+import tempfile
 
 Import("env")
 platform = env.PioPlatform()
@@ -44,13 +43,15 @@ class FSInfo:
 
 class FS_Info(FSInfo):
     def __init__(self, start, length, page_size, block_size):
-        self.tool = env["MKFSTOOL"]
-        self.tool = join(platform.get_package_dir("tool-mklittlefs"), self.tool)
         super().__init__(FSType.LITTLEFS, start, length, page_size, block_size)
     def __repr__(self):
         return f"{self.fs_type} Start {hex(self.start)} Len {hex(self.length)} Page size {hex(self.page_size)} Block size {hex(self.block_size)}"
-    def get_extract_cmd(self, input_file, output_dir):
-        return f'"{self.tool}" -b {self.block_size} -s {self.length} -p {self.page_size} --unpack "{output_dir}" "{input_file}"'
+    def get_extract_cmd(self, input_file, output_dir, encoding="utf-8"):
+        return [
+            env["PYTHONEXE"], "-m", "littlefs", "extract",
+            "--block-size", str(self.block_size),
+            "--filename-encoding", encoding, input_file, output_dir,
+        ]
 
 # SPIFFS helpers copied from ESP32, https://github.com/platformio/platform-espressif32/blob/develop/builder/main.py
 # Copyright 2014-present PlatformIO <contact@platformio.org>
@@ -166,10 +167,7 @@ def get_partition_table():
             fs_file
     ]
     esptoolpy_cmd = [env["PYTHONEXE"], esptoolpy] + esptoolpy_flags
-    try:
-        returncode = subprocess.call(esptoolpy_cmd, shell=False)
-    except subprocess.CalledProcessError as exc:
-        print("Downloading failed with " + str(exc))
+    subprocess.run(esptoolpy_cmd, check=True)
     with open(fs_file, mode="rb") as file:
         content = file.read()
         parse_partition_table(content)
@@ -221,36 +219,63 @@ def download_fs(fs_info: FSInfo):
     ]
     esptoolpy_cmd = [env["PYTHONEXE"], esptoolpy] + esptoolpy_flags
     print("Download filesystem image")
-    try:
-        returncode = subprocess.call(esptoolpy_cmd, shell=False)
-        return (True, fs_file)
-    except subprocess.CalledProcessError as exc:
-        print("Downloading failed with " + str(exc))
-        return (False, "")
+    # Do not replace the previous image if the serial read fails.
+    build_dir = env.subst("$BUILD_DIR")
+    os.makedirs(build_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="downloadfs-", dir=build_dir) as temporary:
+        temporary_file = join(temporary, "filesystem.bin")
+        esptoolpy_cmd[-1] = temporary_file
+        subprocess.run(esptoolpy_cmd, check=True)
+        if os.path.getsize(temporary_file) != fs_info.length:
+            raise RuntimeError("Downloaded filesystem image has an unexpected size.")
+        os.replace(temporary_file, fs_file)
+    return fs_file
 
 def unpack_fs(fs_info: FSInfo, downloaded_file: str):
     # by writing custom_unpack_dir = some_dir in the platformio.ini, one can
     # control the unpack directory
-    unpack_dir = env.GetProjectOption("custom_unpack_dir", "unpacked_fs")
-    if not os.path.exists(downloaded_file):
-        print(f"ERROR: {downloaded_file} with filesystem not found, maybe download failed due to download_speed setting being too high.")
-        assert(0)
+    unpack_dir = os.path.abspath(env.GetProjectOption("custom_unpack_dir", "unpacked_fs"))
+    project_dir = os.path.realpath(env["PROJECT_DIR"])
+    target = os.path.realpath(unpack_dir)
     try:
-        if os.path.exists(unpack_dir):
-            shutil.rmtree(unpack_dir)
-    except Exception as exc:
-        print("Exception while attempting to remove the folder '" + str(unpack_dir) + "': " + str(exc))
-    if not os.path.exists(unpack_dir):
-        os.makedirs(unpack_dir)
+        contains_project = os.path.commonpath([target, project_dir]) == target
+    except ValueError:  # Paths on different Windows drives cannot contain each other.
+        contains_project = False
+    if contains_project:
+        raise ValueError("The unpack directory cannot be the project directory or one of its parents.")
+    if not os.path.isfile(downloaded_file) or os.path.getsize(downloaded_file) != fs_info.length:
+        raise RuntimeError("Filesystem image is missing or has an unexpected size.")
 
-    cmd = fs_info.get_extract_cmd(downloaded_file, unpack_dir)
+    parent = os.path.dirname(unpack_dir)
+    os.makedirs(parent, exist_ok=True)
     print("Unpack files from filesystem image")
-    try:
-        returncode = subprocess.call(cmd, shell=True)
-        return (True, unpack_dir)
-    except subprocess.CalledProcessError as exc:
-        print("Unpacking filesystem failed with " + str(exc))
-        return (False, "")
+    with tempfile.TemporaryDirectory(prefix=".downloadfs-", dir=parent) as temporary:
+        extracted = join(temporary, "filesystem")
+        try:
+            subprocess.run(fs_info.get_extract_cmd(downloaded_file, extracted), check=True,
+                           stderr=subprocess.PIPE, text=True, errors="replace")
+        except subprocess.CalledProcessError as exc:
+            if "UnicodeDecodeError" not in exc.stderr:
+                raise RuntimeError(f"Filesystem extraction failed:\n{exc.stderr}") from exc
+            print("Warning: filenames contain invalid UTF-8; retrying with Latin-1. "
+                  "Non-ASCII filenames may differ from the originals.")
+            extracted = join(temporary, "filesystem-latin1")
+            subprocess.run(fs_info.get_extract_cmd(downloaded_file, extracted, "latin-1"), check=True)
+
+        previous = None
+        if os.path.lexists(unpack_dir):
+            backup = tempfile.mkdtemp(prefix=os.path.basename(unpack_dir) + ".previous-", dir=parent)
+            previous = join(backup, os.path.basename(unpack_dir))
+            os.rename(unpack_dir, previous)
+        try:
+            os.rename(extracted, unpack_dir)
+        except OSError:
+            if previous is not None:
+                os.rename(previous, unpack_dir)
+            raise
+        if previous is not None:
+            print(f"Previous extracted files kept at {previous}")
+    return unpack_dir
 
 def display_fs(extracted_dir):
     # extract command already nicely lists all extracted files.
@@ -259,11 +284,17 @@ def display_fs(extracted_dir):
     print("Extracted " + str(file_count) + " file(s) from filesystem.")
 
 def command_download_fs(*args, **kwargs):
+    try:
+        subprocess.run([env["PYTHONEXE"], "-c", "import littlefs"], check=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            "littlefs-python is required. Install it with "
+            f'"{env["PYTHONEXE"]}" -m pip install -r requirements-downloadfs.txt'
+        ) from exc
     info = get_fs_type_start_and_length()
-    download_ok, downloaded_file = download_fs(info)
-    unpack_ok, unpacked_dir = unpack_fs(info, downloaded_file)
-    if unpack_ok is True:
-        display_fs(unpacked_dir)
+    downloaded_file = download_fs(info)
+    unpacked_dir = unpack_fs(info, downloaded_file)
+    display_fs(unpacked_dir)
 
 
 env.AddCustomTarget(

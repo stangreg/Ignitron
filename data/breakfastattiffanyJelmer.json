@@ -1,0 +1,12 @@
+{"PresetNumber": 127, "UUID": "26CFF489-8B3A-418D-9B1A-9A8C218B486B", 
+"Name": "breakfast at tiffany  (Jelmer)", "Version": "0.7", "Description": "", "Icon": "icon.png", "BPM": 120.0000, 
+"Pedals": [
+{"Name": "bias.noisegate", "IsOn": true, "Parameters":[0.2971, 0.4985, 1.0000]}, 
+{"Name": "BlueComp", "IsOn": true, "Parameters":[0.3534, 0.3622, 0.5196, 0.2566]}, 
+{"Name": "KlonCentaurSilver", "IsOn": true, "Parameters":[0.7203, 0.6000, 0.6115]}, 
+{"Name": "Twin", "IsOn": true, "Parameters":[0.6961, 0.3717, 0.4532, 0.5492, 0.8031]}, 
+{"Name": "Tremolo", "IsOn": false, "Parameters":[0.4541, 0.6999, 0.5962]}, 
+{"Name": "DelayMultiHead", "IsOn": true, "Parameters":[0.6822, 0.6048, 0.2713, 0.6500, 0.0000]}, 
+{"Name": "bias.reverb", "IsOn": true, "Parameters":[0.6168, 0.7314, 0.8023, 0.6042, 0.5225, 0.6521, 0.2000, 1.0000]}],
+"Checksum": "CA"
+}

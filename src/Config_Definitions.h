@@ -1,8 +1,5 @@
-/*
- * Common.h
- *
- *  Created on: 26.11.2021
- *      Author: steffen
+/** @file
+ *  @brief Build-time feature flags, hardware mappings and device configuration.
  */
 
 #ifndef CONFIG_DEFINITIONS_H_
@@ -10,9 +7,11 @@
 
 #include <Arduino.h>
 #include <string>
+#include "shared/SparkModes.h"
 using namespace std;
 
-// #define DEBUG
+//#define DEBUG
+// Define DEBUG_VERBOSE_PRESET_DATA to log complete preset frames and background preset JSON.
 #ifdef DEBUG
 #define DEBUG_PRINT(...) Serial.print(__VA_ARGS__)
 #define DEBUG_PRINTLN(x) Serial.println(x)
@@ -26,7 +25,7 @@ using namespace std;
 #endif
 
 // Software version
-const string VERSION = "1.9.1";
+const string VERSION = "2.0.0";
 
 // Battery indicator
 // Note: This battery can be for the Ignitron controller or the Spark amp.
@@ -54,14 +53,6 @@ const string VERSION = "1.9.1";
 #ifdef ENABLE_BATTERY_STATUS_INDICATOR
 const int BATTERY_VOLTAGE_ADC_PIN = 36;
 
-enum BatteryLevel {
-    BATTERY_LEVEL_0,           // 0-10%
-    BATTERY_LEVEL_1,           // 10-50%
-    BATTERY_LEVEL_2,           // 50-90%
-    BATTERY_LEVEL_3,           // 90-100%
-    BATTERY_LEVEL_CHARGING = 9 // when charging (only used for AMP battery)
-};
-
 // only required for Amp battery
 const float BATTERY_MAX_LEVEL = 4096.0;
 const float BATTERY_MIN_LEVEL = 3480.0;
@@ -88,14 +79,6 @@ const float BATTERY_CAPACITY_VOLTAGE_THRESHOLD_90 = (BATTERY_MIN_LEVEL + (BATTER
 const float BATTERY_CAPACITY_VOLTAGE_THRESHOLD_50 = (BATTERY_MIN_LEVEL + (BATTERY_MAX_LEVEL - BATTERY_MIN_LEVEL) * 0.4);
 const float BATTERY_CAPACITY_VOLTAGE_THRESHOLD_10 = (BATTERY_MIN_LEVEL + (BATTERY_MAX_LEVEL - BATTERY_MIN_LEVEL) * 0.1);
 #endif
-
-// Define BatteryChargingStatus outside of battery type conditionals so it's always available
-enum BatteryChargingStatus {
-    BATTERY_CHARGING_STATUS_DISCHARGING,
-    BATTERY_CHARGING_STATUS_POWERED,
-    BATTERY_CHARGING_STATUS_CHARGING,
-    BATTERY_CHARGING_STATUS_FULL_CHARGED
-};
 
 #endif
 
@@ -223,68 +206,11 @@ enum PresetLedButtonNum {
     INVALID_PRESET_BUTTON_NUM = -1
 };
 
-// Positions of FX types in Preset struct
-enum FxType {
-    INDEX_FX_NOISEGATE,
-    INDEX_FX_COMP,
-    INDEX_FX_DRIVE,
-    INDEX_FX_AMP,
-    INDEX_FX_MOD,
-    INDEX_FX_DELAY,
-    INDEX_FX_REVERB,
-    INDEX_FX_INVALID = -1
-};
-
-// Spark button configs in APP mode
-enum SubMode {
-    SUB_MODE_FX,
-    SUB_MODE_PRESET,
-    SUB_MODE_LOOPER,
-    SUB_MODE_SPK_LOOPER,
-    SUB_MODE_LOOP_CONFIG,
-    SUB_MODE_LOOP_CONTROL,
-    SUB_MODE_TUNER
-};
-
-// Spark operation modes
-enum OperationMode {
-    SPARK_MODE_APP = 1,
-    SPARK_MODE_AMP,
-    SPARK_MODE_KEYBOARD
-};
-
-enum BTMode {
-    BT_MODE_BLE = 1,
-    BT_MODE_SERIAL
-};
-
-enum AmpType {
-    AMP_TYPE_40,
-    AMP_TYPE_MINI,
-    AMP_TYPE_GO,
-    AMP_TYPE_2
-};
-
-const string AMP_NAME_SPARK_40 = "Spark 40";
-const string AMP_NAME_SPARK_MINI = "Spark MINI";
-const string AMP_NAME_SPARK_GO = "Spark GO";
-const string AMP_NAME_SPARK_2 = "Spark 2";
-const string AMP_NAME_SPARK_NEO = "Spark NEO";
-
-enum LooperCommand {
-    SPK_LOOPER_CMD_COUNTIN = 0x02,
-    SPK_LOOPER_CMD_REC = 0x04,
-    SPK_LOOPER_CMD_STOP_REC = 0x05,
-    SPK_LOOPER_CMD_RETRY = 0x06,
-    SPK_LOOPER_CMD_REC_COMPLETE = 0x07,
-    SPK_LOOPER_CMD_PLAY = 0x08,
-    SPK_LOOPER_CMD_STOP = 0x09,
-    SPK_LOOPER_CMD_DELETE = 0x0A,
-    SPK_LOOPER_CMD_DUB = 0x0B,
-    SPK_LOOPER_CMD_STOP_DUB = 0x0C,
-    SPK_LOOPER_CMD_UNDO = 0x0D,
-    SPK_LOOPER_CMD_REDO = 0x0E
-};
+constexpr char AMP_NAME_SPARK_40[] = "Spark 40";
+constexpr char AMP_NAME_SPARK_MINI[] = "Spark MINI";
+constexpr char AMP_NAME_SPARK_GO[] = "Spark GO";
+constexpr char AMP_NAME_SPARK_2[] = "Spark 2";
+constexpr char AMP_NAME_SPARK_NEO[] = "Spark NEO";
 
 enum LooperLedID {
     SPK_LOOPER_REC_DUB_LED_ID = 1,

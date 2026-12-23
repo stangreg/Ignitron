@@ -1,0 +1,12 @@
+{"PresetNumber": 127, "UUID": "DAFB5FD2-AB9D-4A04-BA3F-0CD2DE5BB0DB", 
+"Name": "FSF clean ", "Version": "0.7", "Description": "Classic Marshall 70's rock tone with overdrive and reverb", "Icon": "icon.png", "BPM": 120.0000, 
+"Pedals": [
+{"Name": "bias.noisegate", "IsOn": true, "Parameters":[0.1547, 0.0000, 1.0000]}, 
+{"Name": "LA2AComp", "IsOn": true, "Parameters":[0.0000, 0.4175, 0.3357]}, 
+{"Name": "DistortionTS9", "IsOn": false, "Parameters":[0.3927, 0.6010, 0.7654]}, 
+{"Name": "OverDrivenLuxVerb", "IsOn": true, "Parameters":[0.2556, 0.5044, 0.4019, 0.3540, 1.0000]}, 
+{"Name": "Tremolo", "IsOn": false, "Parameters":[0.3214, 0.6999, 0.5962]}, 
+{"Name": "DelayMono", "IsOn": false, "Parameters":[0.2479, 0.1940, 0.0000, 0.3000, 1.0000]}, 
+{"Name": "bias.reverb", "IsOn": true, "Parameters":[0.2127, 0.5367, 0.3116, 0.2334, 0.2127, 0.7916, 0.2000, 1.0000]}],
+"Checksum": "CA"
+}

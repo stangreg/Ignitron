@@ -1,0 +1,12 @@
+{"PresetNumber": 127, "UUID": "5DA032F3-CCAE-4EDA-BCA9-48962D55025C", 
+"Name": "semisonic - closing time", "Version": "0.7", "Description": "1-Clean", "Icon": "icon.png", "BPM": 120.0000, 
+"Pedals": [
+{"Name": "bias.noisegate", "IsOn": true, "Parameters":[0.1168, 0.1283, 0.0000]}, 
+{"Name": "BBEOpticalComp", "IsOn": false, "Parameters":[0.7127, 0.3707, 0.0000]}, 
+{"Name": "Overdrive", "IsOn": false, "Parameters":[0.4411, 0.6424, 0.6133]}, 
+{"Name": "EVH", "IsOn": true, "Parameters":[0.2521, 0.1912, 0.4398, 0.1167, 0.4421]}, 
+{"Name": "Flanger", "IsOn": false, "Parameters":[0.1762, 0.4842, 0.4563]}, 
+{"Name": "DelayMono", "IsOn": false, "Parameters":[0.1218, 0.1924, 0.2425, 0.4000, 1.0000]}, 
+{"Name": "bias.reverb", "IsOn": true, "Parameters":[0.0435, 0.8098, 0.2955, 0.1492, 0.5821, 0.6500, 0.2000]}],
+"Checksum": "CA"
+}
