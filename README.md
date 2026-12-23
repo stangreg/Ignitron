@@ -57,22 +57,6 @@ Software: [click here](https://github.com/stangreg/Ignitron/blob/main/src/)
 
 Hardware: [click here](https://github.com/stangreg/Ignitron/blob/main/hardware/)
 
-## Backing up the filesystem
-
-Install the extraction dependency into PlatformIO's Python environment:
-
-```sh
-~/.platformio/penv/bin/python -m pip install -r requirements-downloadfs.txt
-```
-
-On Windows, use `%USERPROFILE%\.platformio\penv\Scripts\python.exe` instead.
-Close the serial monitor, then run `pio run -e node32s -t downloadfs`.
-The device restarts during the download. Extracted files go to `unpacked_fs`;
-an existing extraction is preserved in a sibling `unpacked_fs.previous-*` directory.
-Set `custom_unpack_dir` in the PlatformIO environment to choose another destination.
-Filenames are decoded as UTF-8. If invalid UTF-8 is encountered, extraction retries
-with Latin-1 and warns that non-ASCII names may differ from the originals.
-
 # Operating Ignitron
 
 ## Table of contents
@@ -89,22 +73,68 @@ with Latin-1 and warns that non-ASCII names may differ from the originals.
 
 
 ## Operation modes
-**Ignitron** has two operation modes, **APP mode** and **AMP mode**.\
+**Ignitron** has three operation modes: **APP mode**, **AMP mode**, and **Keyboard mode**.\
 In **APP mode** (default mode on startup), **Ignitron** connects to a Spark Amp and behaves like the Spark App towards the Spark Amp. It can then be used to switch between saved presets, toggle FX pedals, and even connect it to a Looper app on a mobile (providing 6 buttons to control a (looper or tabs) app).
 
 **AMP mode** can be used to manage the presets stored on **Ignitron**, presets can be saved via the app or be deleted from **Ignitron**. For Android, the Bluetooth mode has to be set to Serial (SRL), for iOS it has to be set to BLE.\
 
 **Keyboard mode** is useful when Ignitron should act as a bluetooth keyboard control without controlling a Spark Amp. This provides 2x6=12 buttons to control any supporting app (e.g., a looper or a tabs app).
 
-To enter **AMP mode**, hold the `Preset 1` button during startup.
-To enter **Keyboard mode**, hold the `Preset 3` button during startup.
+At startup, hold `Preset 1` for **AMP mode** or `Preset 3` for **Keyboard mode**;
+otherwise **APP mode** is selected. A saved operation-mode override takes precedence
+over these buttons. Changing Bluetooth mode in AMP mode saves an AMP-mode override
+and restarts the device.
 
-Amp mode and Keyboard mode can best be started by holding the respective button pressed while pressing and holding `Preset 2` button to reset.
+### Mode and button overview
 
-A graphical overview of all modes with button mapping can be found [here](https://github.com/stangreg/Ignitron/blob/main/resources/ignitron-cheatsheet.pdf). (Thanks to [@itarozzi](https://www.github.com/itarozzi) for creating this.)
+`P1`-`P4` are the preset buttons; `BD` and `BU` are Bank down and Bank up.
+**Long** means holding a button for one second.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+flowchart TD
+    boot(["Power on / restart"]) -->|"P1 held"| amp
+    boot -->|"P3 held"| keyboard
+    boot -->|"Default"| preset
+    app -->|"P2 long"| boot
+
+
+    subgraph app["<b>APP mode</b>"]
+        preset["<b>Preset mode</b><br/>P1: select preset 1 / toggle Drive<br/>P2: select preset 2 / toggle Drive<br/>P3: select preset 3 / toggle Drive<br/>P4: select preset 4 / toggle Drive<br/>BD: previous bank<br/>BU: next bank"]
+        fx["<b>Manual / FX mode</b><br/>P1: Drive<br/>P2: Modulation<br/>P3: Delay<br/>P4: Reverb<br/>BD: Noise Gate<br/>BU: Compressor"]
+        tuner["<b>Tuner</b>"]
+        keyloop["<b>Keyboard looper</b><br/>P1: mapped key<br/>P2: mapped key<br/>P3: mapped key<br/>P4: mapped key<br/>BD: mapped key; long: previous preset<br/>BU: mapped key; long: next preset"]
+        loopctl["<b>Spark 2 looper control</b><br/>P1: record / dub<br/>P2: play / stop<br/>P3: undo / redo; long: delete loops<br/>P4: record status<br/>BD: tap tempo<br/>BU: looper status"]
+        loopcfg["<b>Spark 2 looper config</b><br/>P1: bars<br/>P2: straight / shuffle<br/>P3: click<br/>P4: no short-press action<br/>BD: tap tempo; long: reset settings<br/>BU: no short-press action"]
+
+        preset <-->|"BU long"| fx
+        preset -->|"BD long"| tuner
+        tuner -->|"BD short"| preset
+        preset -->|"P4 long: other amps"| keyloop
+        fx -->|"P4 long: other amps"| keyloop
+        preset -->|"P4 long: Spark 2"| loopctl
+        fx -->|"P4 long: Spark 2"| loopctl
+        keyloop -->|"P4 long"| preset
+        loopctl <-->|"BU long"| loopcfg
+        loopctl -->|"P4 long"| preset
+        loopcfg -->|"P4 long"| preset
+    end
+    
+    
+    amp["<b>AMP mode</b><br/>P1: select / store preset 1<br/>P2: select / store preset 2<br/>P3: select / store preset 3<br/>P4: select / store preset 4<br/>BD: previous bank; long: unload / delete<br/>BU: next bank"]
+    keyboard["<b>Keyboard mode</b><br/>P1: mapped key; long: mapped key<br/>P2: mapped key; long: mapped key<br/>P3: mapped key; long: mapped key<br/>P4: mapped key; long: mapped key<br/>BD: mapped key; long: previous layout<br/>BU: mapped key; long: next layout"]
+    amp -->|"BU long: toggle BLE / Classic and restart"| boot
+    amp -->|"P2 long" | boot
+```
+
+In APP mode, switching between Preset, FX and looper modes requires an amp
+connection. A long `Preset 2` press restarts Ignitron and clears the saved
+operation-mode override in APP and AMP modes. In Keyboard mode, long `Preset 2`
+sends a mapped key instead; use a hardware reset or power cycle to select a
+startup mode when no override is saved.
 
 ## APP mode
-In APP mode, the foot switches can be used to either switch between pre-saved presets (**Preset mode**), control all single effects in the selected preset (**Manual/FX mode**), or switch between presets while controlling an app on your mobile, e.g. a Looper app (**Looper (keyboard) mode**). If connected to a Spark 2 amp, the **Looper (amp) mode** will control the internal looper of the amp. You can easily toggle between **Preset mode** and **Manual/FX mode** by long pressing the `Bank-Up` button. To toggle between **Preset mode** and **Looper mode**, simply long-press the `Preset 4` button.
+In APP mode, the foot switches can be used to either switch between pre-saved presets (**Preset mode**), control all single effects in the selected preset (**Manual/FX mode**), or switch between presets while controlling an app on your mobile, e.g. a Looper app (**Looper (keyboard) mode**). If connected to a Spark 2 amp, the **Looper (amp) mode** will control the internal looper of the amp. You can easily toggle between **Preset mode** and **Manual/FX mode** by long pressing the `Bank-Up` button. Long-press `Preset 4` in Preset or FX mode to enter Looper mode; long-press it again to return to Preset mode.
 
 When selecting **Preset mode**, four buttons are used to select presets, the other two buttons are used to navigate through the preset banks. This way the user has access to a huge number of saved presets. When pressing the foot switch of the current active preset, the effect configured in the DRIVE section can be toggled.\
 In **Manual/FX mode**, the user has direct access to all effects of the selected preset. Pressing a switch will toggle the respective FX type.\
@@ -117,8 +147,8 @@ When **Looper (Amp) mode** is activated, Ignitron will control the internal loop
 #### Preset mode
 |Button      | Press pattern | Function           |
 |----------- | :-----------: | ------------------ |
-|`Bank down` | Short         | Navigate bank up   |
-|`Bank up`   | Short         | Navigate bank down |
+|`Bank down` | Short         | Navigate to previous bank |
+|`Bank up`   | Short         | Navigate to next bank |
 |`Preset 1`  | Short         | Select preset 1 / Toggle Drive |
 |`Preset 2`  | Short         | Select preset 2 / Toggle Drive |
 |`Preset 3`  | Short         | Select preset 3 / Toggle Drive |
@@ -138,6 +168,7 @@ When **Looper (Amp) mode** is activated, Ignitron will control the internal loop
 |`Preset 3`  | Short         | Toggle Delay          |
 |`Preset 4`  | Short         | Toggle Reverb         |
 |`Bank up`   | Long          | Switch to Preset mode |
+|`Preset 4`  | Long          | Switch to Looper mode |
 |`Preset 2`  | Long          | Restart **Ignitron**  |
 
 #### Looper (keyboard) mode (combined with Preset functionality)
@@ -193,6 +224,7 @@ With long pressing the `Bank up` button, Ignitron will toggle between Looper con
 |`Preset 4`  | Short         | NO FUNCTION |
 |`Bank down` | Short         | Tap tempo (repeatedly press button to adjust the tempo) |
 |`Bank up`   | Short         | NO FUNCTION |
+|`Bank down` | Long          | Reset looper settings |
 |`Bank up` | Long          | Change to **Looper Control** mode  |
 |`Preset 4` | Long          | Switch to Preset mode |
 |`Preset 2`  | Long          | Restart **Ignitron**     |
@@ -271,14 +303,15 @@ In AMP mode, **Ignitron** acts like a Spark AMP and can communicate with the Spa
 5. The `Preset`/`Bank` buttons on **Ignitron** can be used to navigate to the desired preset position.
 6. Press the `Preset` button to mark the position for storing *(the LED of the selected preset position should start blinking)*
 7. Hit the same `Preset` button a second time to confirm storage
-(Hitting any other `Preset`/`Bank` button will revert the state back to navigating)
-8. The preset will be saved to the selected position, other presets will be pushed one position back
+(Another `Preset` button marks that slot instead; changing banks clears the marked slot.)
+8. The preset is inserted at the selected occupied position, shifting later presets back.
+   Selecting an empty slot appends it after the last stored preset.
 
 #### Button commands (case: preset has been received from Spark app)
 | Button     | Press pattern | Function                        | Remark |
 | ---------- | :-----------: | ------------------------------- | ------ |
-|`Bank down` | Short         | Navigate bank up                |        |
-|`Bank up`   | Short         | Navigate bank down              |        |
+|`Bank down` | Short         | Navigate to previous bank       |        |
+|`Bank up`   | Short         | Navigate to next bank           |        |
 |`Preset 1`  | Short         | Select preset 1                 | *Press twice to store received preset* |
 |`Preset 2`  | Short         | Select preset 2                 | *Press twice to store received preset* |
 |`Preset 3`  | Short         | Select preset 3                 | *Press twice to store received preset* |
@@ -301,8 +334,8 @@ In AMP mode, **Ignitron** acts like a Spark AMP and can communicate with the Spa
 #### Button commands (case: no preset has been received, slot is empty)
 | Button     | Press pattern | Function                 | Remark |
 | ---------- | :-----------: | ------------------------ | ------ |
-|`Bank down` | Short         | Navigate bank up         |        |
-|`Bank up`   | Short         | Navigate bank down       |        |
+|`Bank down` | Short         | Navigate to previous bank |       |
+|`Bank up`   | Short         | Navigate to next bank     |       |
 |`Preset 1`  | Short         | Select preset 1          |        |
 |`Preset 2`  | Short         | Select preset 2          |        |
 |`Preset 3`  | Short         | Select preset 3          |        |
@@ -442,3 +475,20 @@ Parameters marked with `Switch` can only have values of 0 or 1, others can have 
 | Drive | J.H. Octave Fuzz           | JH.Octavia        | Level                  | Fuzz             |                     |                |              |             |                     |                               |
 | Drive | J.H. Fuzz Zone          | JH.FuzzTone          | Volume                    | Attack                    |                     |                |              |             |                     |                               |
 | Modulation/EQ | J.H. Legendary Vibe      | JH.VoodooVibeJr    | Speed                  | Sweep                    | Intensity        | Mix (Vibrato/Chorus)               |              |             |                     |                               |
+
+
+## Backing up the filesystem
+
+Install the extraction dependency into PlatformIO's Python environment:
+
+```sh
+~/.platformio/penv/bin/python -m pip install -r requirements-downloadfs.txt
+```
+
+On Windows, use `%USERPROFILE%\.platformio\penv\Scripts\python.exe` instead.
+Close the serial monitor, then run `pio run -e node32s -t downloadfs`.
+The device restarts during the download. Extracted files go to `unpacked_fs`;
+an existing extraction is preserved in a sibling `unpacked_fs.previous-*` directory.
+Set `custom_unpack_dir` in the PlatformIO environment to choose another destination.
+Filenames are decoded as UTF-8. If invalid UTF-8 is encountered, extraction retries
+with Latin-1 and warns that non-ASCII names may differ from the originals.
