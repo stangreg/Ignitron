@@ -31,7 +31,7 @@ jobs:
 
       - name: Generate Doxygen documentation
         run: |
-          doxygen Doxyfile
+          doxygen doxyfile
           touch docs/html/.nojekyll
 
       - name: Setup GitHub Pages
