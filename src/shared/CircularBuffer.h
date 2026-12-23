@@ -13,6 +13,7 @@
 
 using namespace std;
 
+/** @brief Fixed-capacity integer sample history used for tap-tempo averaging. */
 class CircularBuffer {
 
 public:

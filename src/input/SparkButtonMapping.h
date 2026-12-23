@@ -4,6 +4,11 @@
 #include "../application/SparkButtonEvent.h"
 #include "../platform/esp32/SparkGpioMapping.h"
 
+/** @file
+ *  @brief Translate configured button presses into application events.
+ */
+
+/** @brief Maps button categories and GPIOs to mode-specific actions. */
 namespace SparkButtonMapping {
 
 enum ButtonCategory {
@@ -12,6 +17,7 @@ enum ButtonCategory {
     PRESET_DELETE, DEVICE_RESET, EFFECT, KEYBOARD_SWITCH
 };
 
+/** Return the looper action for a control/configuration button press. */
 inline SparkButtonEvent::LooperAction looperButton(ButtonGpio button, bool longPress, bool config) {
     using Event = SparkButtonEvent;
     if (config) {
@@ -36,6 +42,7 @@ inline SparkButtonEvent::LooperAction looperButton(ButtonGpio button, bool longP
     }
 }
 
+/** Translate a press; unsupported combinations produce a NONE event. */
 inline SparkButtonEvent buttonAction(ButtonCategory category, ButtonGpio button, bool longPress) {
     using Event = SparkButtonEvent;
     switch (category) {

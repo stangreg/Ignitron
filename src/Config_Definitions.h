@@ -1,8 +1,5 @@
-/*
- * Common.h
- *
- *  Created on: 26.11.2021
- *      Author: steffen
+/** @file
+ *  @brief Build-time feature flags, hardware mappings and device configuration.
  */
 
 #ifndef CONFIG_DEFINITIONS_H_

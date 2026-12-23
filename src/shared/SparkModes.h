@@ -1,6 +1,11 @@
 #ifndef SPARK_MODES_H
 #define SPARK_MODES_H
 
+/** @file
+ *  @brief Shared operating, Bluetooth, battery, effect and looper enumerations.
+ */
+
+/** @brief Battery indicator level, including the charging indicator. */
 enum BatteryLevel {
     BATTERY_LEVEL_0,
     BATTERY_LEVEL_1,
@@ -9,6 +14,7 @@ enum BatteryLevel {
     BATTERY_LEVEL_CHARGING = 9
 };
 
+/** @brief Amp battery charging or external-power state. */
 enum BatteryChargingStatus {
     BATTERY_CHARGING_STATUS_DISCHARGING,
     BATTERY_CHARGING_STATUS_POWERED,
@@ -16,6 +22,7 @@ enum BatteryChargingStatus {
     BATTERY_CHARGING_STATUS_FULL_CHARGED
 };
 
+/** @brief Indices of effects in a preset. */
 enum FxType {
     INDEX_FX_NOISEGATE,
     INDEX_FX_COMP,
@@ -27,6 +34,7 @@ enum FxType {
     INDEX_FX_INVALID = -1
 };
 
+/** @brief Button and presentation submode within an operation mode. */
 enum SubMode {
     SUB_MODE_FX,
     SUB_MODE_PRESET,
@@ -37,17 +45,20 @@ enum SubMode {
     SUB_MODE_TUNER
 };
 
+/** @brief Startup role of the controller. */
 enum OperationMode {
     SPARK_MODE_APP = 1,
     SPARK_MODE_AMP,
     SPARK_MODE_KEYBOARD
 };
 
+/** @brief Bluetooth transport selected for the AMP-mode server. */
 enum BTMode {
     BT_MODE_BLE = 1,
     BT_MODE_SERIAL
 };
 
+/** @brief Amp families used by the application. */
 enum AmpType {
     AMP_TYPE_40,
     AMP_TYPE_MINI,
@@ -55,6 +66,7 @@ enum AmpType {
     AMP_TYPE_2
 };
 
+/** @brief Spark looper protocol command values. */
 enum LooperCommand {
     SPK_LOOPER_CMD_COUNTIN = 0x02,
     SPK_LOOPER_CMD_REC = 0x04,

@@ -7,6 +7,12 @@
 
 class SparkStreamReader;
 
+/**
+ * @brief Decoded protocol event and the fields supplied by SparkStreamReader.
+ *
+ * SparkStatus applies the populated fields; the reader reuses the event for
+ * subsequent messages.
+ */
 class SparkProtocolEvent {
 public:
     MessageType type() const { return type_; }

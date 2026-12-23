@@ -3,8 +3,14 @@
 
 #include <cstdint>
 
+/** @file
+ *  @brief Shared tuner LED presentation decision.
+ */
+
+/** @brief Presentation decisions independent of hardware output. */
 namespace SparkPresentation {
 
+/** Return a bit mask of tuner LEDs for the note offset in cents. */
 inline uint8_t tunerLeds(int cents) {
     uint8_t leds = 0;
     if (cents > -50 && cents < -20) leds |= 1U << 0;

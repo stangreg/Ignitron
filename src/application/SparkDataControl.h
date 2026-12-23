@@ -35,14 +35,25 @@
 using namespace std;
 using ByteVector = vector<byte>;
 
+/**
+ * @brief Coordinates application modes, Spark communication and user actions.
+ *
+ * The injected ports must outlive this object. Application and protocol state
+ * are serviced by the Arduino loop; Bluetooth callbacks hand input to the
+ * input port rather than mutating this state directly.
+ */
 class SparkDataControl {
 public:
     SparkDataControl(SparkTransport &transport, SparkPlatform &platform,
                      SparkInputPort &input, SparkPresetStorage &storage);
     virtual ~SparkDataControl();
 
+    /** Initialize the application using the boot mode and persisted settings.
+     *  @return The operation mode actually selected.
+     */
     OperationMode init(OperationMode opMode);
     void resetStatus();
+    /** Advance APP-mode connection progress without waiting for the BLE task. */
     bool checkBLEConnection();
     bool isAmpConnected();
     bool isAppConnected(); // true if ESP in AMP mode and client is connected
@@ -50,9 +61,11 @@ public:
     // static void onScanEnded(NimBLEScanResults results);
 
     // methods to process any data from Spark (process with SparkStreamReader and send ack if required)
+    /** Process a received frame, update state and send any required ACKs. */
     void processSparkData(ByteVector &blk);
 
     // Check if a preset has been updated (via ack or from Spark)
+    /** Service incoming data, command timeouts and cooperative preset reads. */
     void checkForUpdates();
     void updateLooper();
 
@@ -62,6 +75,11 @@ public:
     bool getFirmwareVersion();
     bool getHWChecksums();
     bool getCurrentPreset(int num);
+    /**
+     * Request the current preset, or defer the request while another preset
+     * read or outgoing command is in flight.
+     * @return True if the request was sent or deferred; false on send failure.
+     */
     bool getCurrentPresetFromSpark();
     bool readHWPreset(int num);
 
@@ -69,10 +87,12 @@ public:
     bool switchPreset(int pre, bool isInitial);
     bool changeHWPreset(int preset);
     bool changePreset(Preset preset);
+    /** Select an APP preset or choose an AMP editing slot, depending on mode. */
     bool selectPreset(int preset);
     void changeBank(bool increase);
     bool changeLooperPreset(bool increase);
     bool deletePreset();
+    /** Dispatch a translated button event to the relevant application action. */
     void handleButtonEvent(const SparkButtonEvent &event);
 
     // Switch effect on/off
@@ -123,6 +143,7 @@ public:
     // Functions for Spark AMP (Server mode)
     // void receiveSparkWrite(const ByteVector& blk);
     void switchSubMode(SubMode subMode);
+    /** In AMP mode, persist the alternate server transport and restart. */
     void toggleBTMode();
 
     bool sparkLooperCommand(LooperCommand command);

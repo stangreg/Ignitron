@@ -6,6 +6,7 @@
 
 class SparkProtocolEvent;
 
+/** @brief Holds application-visible state accumulated from protocol events. */
 class SparkStatus {
 public:
     SparkStatus();
@@ -14,6 +15,7 @@ public:
     SparkStatus(const SparkStatus &) = delete; // Disable copy constructor
     SparkStatus &operator=(const SparkStatus &) = delete;
 
+    /** Apply fields present in the event and set corresponding update flags. */
     void apply(SparkProtocolEvent &event);
 
     // Preset related methods to make information public

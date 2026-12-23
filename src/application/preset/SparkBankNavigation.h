@@ -3,6 +3,11 @@
 
 #include "../../shared/SparkTypes.h"
 
+/** @file
+ *  @brief Navigation rules for custom and hardware preset banks.
+ */
+
+/** @brief Mutate pending bank indices, wrapping and respecting AMP mode. */
 namespace SparkBankNavigation {
 
 inline void increase(int &bank, int &hardwareBank, int customBanks,

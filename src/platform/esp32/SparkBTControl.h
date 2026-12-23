@@ -9,6 +9,12 @@
 #include <NimBLEDevice.h>
 #include <atomic>
 
+/**
+ * @brief NimBLE client for discovering and connecting to a Spark amp.
+ *
+ * Connection and subscription run in a FreeRTOS task; atomic flags and
+ * SparkConnectionAttempt hand results back to the application loop.
+ */
 class SparkBLEClient : public NimBLEScanCallbacks,
                        public NimBLEClientCallbacks {
 public:
@@ -55,6 +61,7 @@ private:
     int bleMaxMsgSize_ = 0x64;
 };
 
+/** @brief NimBLE AMP-mode server for a Spark app connection. */
 class SparkBLEServer : public NimBLECharacteristicCallbacks,
                        public NimBLEServerCallbacks {
 public:
@@ -87,6 +94,13 @@ private:
     void (*disconnectCallback_)();
 };
 
+/**
+ * @brief ESP32 SparkTransport backed by a BLE client and selectable servers.
+ *
+ * BLE callbacks hand input to the supplied port. AMP mode starts either the
+ * BLE server or the Classic transport; the separate HID keyboard is not
+ * owned by this class.
+ */
 class SparkBTControl : public SparkTransport {
 public:
     explicit SparkBTControl(SparkInputPort &input);

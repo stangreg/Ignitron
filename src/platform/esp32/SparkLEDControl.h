@@ -14,6 +14,7 @@
 
 using namespace std;
 
+/** @brief Drives mode-specific LED output from a SparkLedState snapshot. */
 class SparkLEDControl {
 public:
     SparkLEDControl();

@@ -4,6 +4,7 @@
 #include "../shared/SparkPresetEditMode.h"
 #include "../shared/SparkTypes.h"
 
+/** @brief Preset values and references needed for display rendering. */
 struct SparkPresetDisplayState {
     const Preset &activePreset;
     const Preset &pendingPreset;
@@ -18,6 +19,7 @@ struct SparkPresetDisplayState {
     PresetEditMode editMode;
 };
 
+/** @brief Looper timing values shown by the display. */
 struct SparkLooperDisplayState {
     int currentBeat;
     int currentBar;
@@ -25,6 +27,7 @@ struct SparkLooperDisplayState {
     int bpm;
 };
 
+/** @brief Tuner, volume and battery information shown by the display. */
 struct SparkStatusDisplayState {
     string note;
     int noteOffsetCents;
@@ -33,6 +36,11 @@ struct SparkStatusDisplayState {
     int ampBatteryChargingStatus;
 };
 
+/**
+ * @brief Read-only application snapshot passed to the display adapter.
+ *
+ * Referenced presets, strings and mappings must remain valid while rendering.
+ */
 struct SparkDisplayState {
     OperationMode operationMode;
     SubMode subMode;
@@ -49,6 +57,7 @@ struct SparkDisplayState {
 #endif
 };
 
+/** @brief Display feedback that the sketch applies to application state. */
 struct SparkDisplayEvents {
     bool keyboardChangeShown = false;
     bool keyboardPressExpired = false;

@@ -1,6 +1,11 @@
 #ifndef SPARK_MESSAGE_TYPE_H
 #define SPARK_MESSAGE_TYPE_H
 
+/** @file
+ *  @brief Application-visible Spark response and request types.
+ */
+
+/** @brief Identifies a decoded Spark message or an AMP-mode request. */
 enum MessageType {
     MSG_TYPE_NONE,
     MSG_TYPE_PRESET,

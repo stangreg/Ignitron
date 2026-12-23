@@ -43,7 +43,12 @@ ESP32-BLE-Keyboard dependency alongside it. BluetoothSerial, LittleFS,
 SPI and Wire come from the Arduino ESP32 framework.
 
 ## Structure of the code
-A (rudimentary and incomplete) doxygen documentation has been created [here](https://github.com/stangreg/Ignitron/blob/main/doxygen/html/index.html).\
+
+The checked-in [Doxygen configuration](../doxyfile) documents the sketch and
+project-owned source files. With Doxygen and Graphviz installed, run
+`doxygen doxyfile` from the repository root and open
+`.pio/doxygen/html/index.html`. Generated output is kept under the ignored
+PlatformIO build directory.
 
 The sketch constructs the application and its transport, input, platform and
 storage dependencies. `SparkDataControl` coordinates application state.

@@ -3,8 +3,15 @@
 
 #include <atomic>
 
+/**
+ * @brief Atomic handoff of one asynchronous connection attempt's result.
+ *
+ * begin() accepts only an idle attempt. Taking a completed result returns
+ * the state to idle; taking a running result does not cancel the attempt.
+ */
 class SparkConnectionAttempt {
 public:
+    /** State shared between the connection task and its consumer. */
     enum State { IDLE, RUNNING, SUCCEEDED, FAILED };
 
     bool begin() {

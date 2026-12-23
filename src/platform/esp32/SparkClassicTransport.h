@@ -5,6 +5,7 @@
 #include <BluetoothSerial.h>
 #include <atomic>
 
+/** @brief AMP-mode Classic Bluetooth serial connection used by SparkBTControl. */
 class SparkClassicTransport {
 public:
     explicit SparkClassicTransport(void (*disconnectCallback)());

@@ -19,6 +19,7 @@
 using namespace std;
 using ByteVector = vector<byte>;
 
+/** @brief Helpers for byte vectors, hexadecimal conversion and diagnostics. */
 class SparkHelper {
 
 private:
@@ -26,7 +27,9 @@ public:
     // Convert a string to a ByteVector
     // static ByteVector HexToBytes(const string& hex);
     // Convert a string hex item to a byte
+    /** Convert a hexadecimal string to one byte. */
     static byte HexToByte(const string &hex);
+    /** Convert hexadecimal text into bytes. */
     static ByteVector hexStringToByteVector(const string &hexString);
     // Internal test function
     static ByteVector stripHeader(ByteVector input);
@@ -44,6 +47,7 @@ public:
 
     static int dataVectorNumOfBytes(const vector<ByteVector> &data);
 
+    /** Search a byte vector for a subsequence. */
     static int searchSubVector(const ByteVector &vectorToSearchIn, const ByteVector &vectorToFind);
 };
 

@@ -49,25 +49,19 @@ void SparkBLEClient::init(NimBLERemoteCharacteristic::notify_callback notifyCall
     advDevice_ = new NimBLEAdvertisedDevice();
     notifyCB_ = notifyCallback;
 
-    /** Optional: set the transmit power, default is 3db */
     if (!NimBLEDevice::setPower(9)) Serial.println("Failed to set BLE transmit power.");
 
-    /** create new scan */
     NimBLEScan *scan = NimBLEDevice::getScan();
 
-    /** create a callback that gets called when advertisers are found */
     scan->setScanCallbacks(this, false);
 
-    /** Set scan interval (how often) and window (how long) in milliseconds */
     scan->setInterval(45);
     scan->setWindow(15);
 
-    /** Active scan will gather scan response data from advertisers
-     but will use more energy from both devices
-     */
+    // Active scanning also collects scan response data from advertisers.
     scan->setActiveScan(true);
     scan->setScanResponseTimeout(1000);
-    /** Start scanning for the specified time in milliseconds; 0 = forever. */
+    // A zero scan duration keeps scanning until explicitly stopped.
     Serial.println("Starting scan");
     if (!scan->start(scanTime_)) Serial.println("Failed to start BLE scan.");
 }
@@ -109,12 +103,8 @@ void SparkBLEClient::connectionTask(void *context) {
 }
 
 bool SparkBLEClient::connect() {
-    /** Check if we have a client we should reuse first **/
     if (NimBLEDevice::getCreatedClientCount()) {
-        /** Special case when we already know this device, we send false as the
-         second argument in connect() to prevent refreshing the service database.
-         This saves considerable time and power.
-         */
+        // Reuse the known peer's service database to avoid rediscovery.
         client_ = NimBLEDevice::getClientByPeerAddress(advDevice_->getAddress());
         if (client_) {
             if (!client_->connect(advDevice_, false)) {
@@ -124,15 +114,11 @@ bool SparkBLEClient::connect() {
             }
             Serial.println("Reconnected client");
         }
-        /** We don't already have a client that knows this device,
-         we will check for a client that is disconnected that we can use.
-         */
         else {
             client_ = NimBLEDevice::getDisconnectedClient();
         }
     }
 
-    /** No client to reuse? Create a new one. */
     if (!client_) {
         if (NimBLEDevice::getCreatedClientCount() >= NIMBLE_MAX_CONNECTIONS) {
             Serial.println(
@@ -148,18 +134,10 @@ bool SparkBLEClient::connect() {
         }
 
         client_->setClientCallbacks(this, false);
-        /** Set initial connection parameters: These settings are 15ms interval, 0 latency, 120ms timout.
-         These settings are safe for 3 clients to connect reliably, can go faster if you have less
-         connections. Timeout should be a multiple of the interval, minimum is 100ms.
-         Min interval: 12 * 1.25ms = 15, Max interval: 12 * 1.25ms = 15, 0 latency, 51 * 10ms = 510ms timeout
-         */
-        // client_->setConnectionParams(12, 12, 0, 51);
         client_->setConnectionParams(18, 30, 0, 600);
-        /** Set how long we are willing to wait for the connection to complete (milliseconds). */
         client_->setConnectTimeout(30000);
         client_->getMTU();
         if (!client_->connect(advDevice_)) {
-            /** Created a client but failed to connect, don't need to keep it as it has no data */
             NimBLEDevice::deleteClient(client_);
             client_ = nullptr;
             Serial.println("Failed to connect, deleted client");
@@ -289,14 +267,10 @@ void SparkBLEClient::onResult(const NimBLEAdvertisedDevice *advertisedDevice) {
             NimBLEUUID(serviceUuid_))) {
         Serial.println("Found Spark, connecting.");
         *advDevice_ = *advertisedDevice;
-        /** stop scan before connecting */
-        // Commented as workaround, might need to get back here, is currently with DataControl;
         if (!NimBLEDevice::getScan()->stop()) {
             Serial.println("Failed to stop BLE scan before connecting.");
             return;
         }
-        /** Save the device reference in a global for the client to use*/
-        /** Ready to connect now */
         isConnectionFound_ = true;
         // delay(500);
     }
@@ -309,13 +283,11 @@ SparkBLEServer::SparkBLEServer(void (*dataCallback)(ByteVector &), void (*discon
 void SparkBLEServer::start() {
     Serial.println("Starting NimBLE Server");
 
-    /** sets device name */
     if (!NimBLEDevice::init(deviceName_)) {
         Serial.println("Failed to initialize NimBLE server.");
         return;
     }
 
-    /** Optional: set the transmit power, default is 3db */
     if (!NimBLEDevice::setPower(9)) Serial.println("Failed to set BLE transmit power.");
     NimBLEDevice::setSecurityAuth(
         /*BLE_SM_PAIR_AUTHREQ_BOND | BLE_SM_PAIR_AUTHREQ_MITM |*/ BLE_SM_PAIR_AUTHREQ_SC);
@@ -371,16 +343,11 @@ void SparkBLEServer::start() {
     sparkNotificationCharacteristic_->setValue(initialNotificationValue);
     sparkNotificationCharacteristic_->setCallbacks(this);
 
-    /** Start the services when finished creating all Characteristics and Descriptors */
     sparkService_->start();
     advertising_ = NimBLEDevice::getAdvertising();
 
     advertising_->addServiceUUID(sparkService_->getUUID());
 
-    /** Add the services to the advertisment data **/
-    /** If your device is battery powered you may consider setting scan response
-     *  to false as it will extend battery life at the expense of less data sent.
-     */
     advertising_->enableScanResponse(true);
     advertising_->start();
 

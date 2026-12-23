@@ -15,6 +15,12 @@
 
 using namespace std;
 
+/**
+ * @brief Maintains looper settings, playback state and beat timing.
+ *
+ * tick() advances timing from a caller-supplied millisecond clock. Command
+ * sequencing is handled separately by SparkLooperCommands.
+ */
 class SparkLooperControl {
 
 public:

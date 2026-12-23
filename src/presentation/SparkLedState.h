@@ -3,6 +3,10 @@
 
 #include "../shared/SparkTypes.h"
 
+/**
+ * @brief Read-only LED presentation snapshot.
+ * The referenced preset must remain valid while the LED adapter uses it.
+ */
 struct SparkLedState {
     OperationMode operationMode;
     SubMode subMode;

@@ -18,11 +18,17 @@
 using namespace std;
 using ByteVector = vector<byte>;
 
+/** @file
+ *  @brief Shared preset, command, looper and keyboard data models.
+ */
+
+/** @brief Direction of a Spark protocol message. */
 enum MessageDirection {
     DIR_TO_SPARK,
     DIR_FROM_SPARK
 };
 
+/** @brief Keyboard key, optional modifier/repeat count and display label. */
 struct keyboardKeyDefinition {
     // Quick reference from https://github.com/T-vK/ESP32-BLE-Keyboard/blob/master/BleKeyboard.h
     // KEY_LEFT_ARROW = 0xD8;
@@ -40,6 +46,7 @@ struct keyboardKeyDefinition {
     string display; // what to display in LCD
 };
 
+/** @brief Named short- and long-press keyboard assignments. */
 struct KeyboardMapping {
 
     // int mappingSize = 6;
@@ -57,6 +64,7 @@ struct KeyboardMapping {
     }
 };
 
+/** @brief One effect parameter in a preset. */
 struct Parameter {
 
     int number = 0;
@@ -64,6 +72,7 @@ struct Parameter {
     float value = 0.0;
 };
 
+/** @brief Effect identity, enabled state and parameters in a preset. */
 struct Pedal {
 
     string name = "";
@@ -71,6 +80,7 @@ struct Pedal {
     vector<Parameter> parameters;
 };
 
+/** @brief Shared preset model, including effects and serialized representations. */
 struct Preset {
 
     boolean isEmpty = true;
@@ -111,6 +121,7 @@ struct Preset {
     byte checksum;
 };
 
+/** @brief One encoded Spark block with command and sequence metadata. */
 struct CmdData {
     byte msgNum = 0x00;
     byte cmd = 0x00;
@@ -129,6 +140,7 @@ struct CmdData {
     }
 };
 
+/** @brief Decoded acknowledgment metadata used to match outgoing commands. */
 struct AckData {
     byte msgNum = 0x00;
     byte cmd = 0x00;
@@ -136,6 +148,7 @@ struct AckData {
     byte detail = 0x00;
 };
 
+/** @brief Looper configuration and its display/serialization representations. */
 struct LooperSetting {
 
     int barsConfig[7] = {1, 2, 4, 8, 12, 16, -1};

@@ -5,6 +5,7 @@
 
 using namespace std;
 
+/** @brief Builds raw, human-readable and JSON representations of decoded data. */
 class StringBuilder {
 
     // String representations of processed data

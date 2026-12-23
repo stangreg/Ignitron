@@ -23,6 +23,12 @@
 using namespace std;
 using ByteVector = vector<byte>;
 
+/**
+ * @brief Encodes Spark requests, responses and ACKs into transport blocks.
+ *
+ * The caller supplies message numbers and sends the returned CmdData blocks.
+ * Chunk and block limits can be configured for the connected amp.
+ */
 class SparkMessage {
 
 private:

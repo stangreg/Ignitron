@@ -15,12 +15,15 @@
 
 using namespace std;
 
+/** @brief Adds advertising and peer-disconnect lifecycle to vendored BleKeyboard. */
 class SparkBLEKeyboard: public BleKeyboard {
 public:
 	SparkBLEKeyboard();
 	virtual ~SparkBLEKeyboard();
 
+	/** Start advertising and allow advertising again after disconnect. */
 	void start();
+	/** Stop advertising and disconnect keyboard peers. */
 	void end();
 };
 

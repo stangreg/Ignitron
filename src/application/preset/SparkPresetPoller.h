@@ -3,18 +3,38 @@
 
 #include <cstdint>
 
+/**
+ * @brief Cooperative state machine for missing hardware-preset reads.
+ *
+ * At most one hardware request is outstanding. After a response or timeout
+ * the poller waits REQUEST_DELAY_MS before another request. It returns actions
+ * to its caller rather than sending messages or sleeping.
+ */
 class SparkPresetPoller {
 public:
+    /** Work requested of the coordinator on this tick. */
     enum ActionType { NONE, REQUEST_CURRENT, REQUEST_HARDWARE, TIMED_OUT, COMPLETE };
     static constexpr uint32_t REQUEST_DELAY_MS = 1000;
     static constexpr uint32_t RESPONSE_TIMEOUT_MS = 5000;
 
+    /** Polling decision; preset is 1-based for hardware requests/timeouts. */
     struct Action {
         ActionType type;
         int preset;
         bool allAvailable;
     };
 
+    /**
+     * Advance the state machine using a wrap-safe millisecond clock.
+     * @param now Current millisecond timestamp.
+     * @param connected Whether the amp connection is ready.
+     * @param currentKnown Whether the current preset is available.
+     * @param presetCount Number of hardware presets to check.
+     * @param canSend Whether a new request may be issued now.
+     * @param isMissing Callable taking a 1-based preset number.
+     * @return An action; COMPLETE reports allAvailable only if no missing
+     *         preset was encountered during that scan.
+     */
     template <typename IsMissing>
     Action tick(uint32_t now, bool connected, bool currentKnown,
                 int presetCount, bool canSend, IsMissing isMissing) {

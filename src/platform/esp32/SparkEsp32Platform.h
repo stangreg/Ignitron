@@ -8,6 +8,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
+/** @brief ESP32 keyboard, battery ADC and restart services. */
 class SparkEsp32Platform : public SparkPlatform {
 public:
     void initKeyboard(bool stopAfterInit) override;
@@ -24,6 +25,12 @@ private:
     SparkBLEKeyboard keyboard_;
 };
 
+/**
+ * @brief Mutex-protected SparkInputQueue for callbacks and the main loop.
+ *
+ * init() must succeed before queue operations. A disconnect clears the queue
+ * and inserts an empty chunk for the consumer.
+ */
 class SparkFreeRtosInput : public SparkInputPort {
 public:
     bool init() override;

@@ -3,6 +3,7 @@
 
 #include "../../application/preset/SparkPresetStorage.h"
 
+/** @brief SparkPresetStorage implementation backed by an already-mounted LittleFS. */
 class SparkLittleFsPresetStorage : public SparkPresetStorage {
 public:
     bool exists(const std::string &path) override;

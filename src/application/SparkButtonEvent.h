@@ -1,6 +1,7 @@
 #ifndef SPARK_BUTTON_EVENT_H
 #define SPARK_BUTTON_EVENT_H
 
+/** @brief Application action translated from a hardware button press. */
 struct SparkButtonEvent {
     enum LooperAction {
         NO_LOOPER_ACTION, RECORD_DUB, PLAY_STOP, UNDO_REDO, RECORD_STATUS,
@@ -15,8 +16,8 @@ struct SparkButtonEvent {
         DELETE_PRESET, RESET_DEVICE, TOGGLE_EFFECT, PREVIOUS_KEYBOARD,
         NEXT_KEYBOARD
     } type;
-    int value;
-    bool longPress;
+    int value;       ///< Action-specific button, effect or looper value.
+    bool longPress;  ///< Whether the triggering press was long.
 };
 
 #endif

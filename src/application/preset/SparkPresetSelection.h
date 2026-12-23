@@ -3,6 +3,7 @@
 
 #include "../../shared/SparkTypes.h"
 
+/** @brief Active and browsed preset/bank values, with explicit confirm/revert. */
 struct SparkPresetSelection {
     Preset activePreset_;
     Preset pendingPreset_ = activePreset_;

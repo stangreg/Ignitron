@@ -88,6 +88,7 @@ bool SparkPresetRepository::writePresetLists(const string &list, const string &u
         Serial.println("Could not read preset lists before updating.");
         return false;
     }
+    // The marker makes recovery restore both lists if either update is interrupted.
     if (!storage_.write(listBackupFileName, oldList) ||
         !storage_.write(uuidBackupFileName, oldUuids) ||
         !storage_.write(listUpdateMarker, "1")) {
@@ -102,6 +103,7 @@ bool SparkPresetRepository::writePresetLists(const string &list, const string &u
         }
         return false;
     }
+    // Removing the marker commits the new pair; backups are no longer needed.
     if (!storage_.remove(listUpdateMarker)) {
         Serial.println("Could not commit preset list update; restoring backups.");
         if (!recoverPresetLists()) {

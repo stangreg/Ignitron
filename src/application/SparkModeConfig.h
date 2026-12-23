@@ -3,6 +3,11 @@
 
 #include "../Config_Definitions.h"
 
+/** @file
+ *  @brief Parsing helpers for persisted operating and Bluetooth modes.
+ */
+
+/** @brief Parse persisted mode values without changing output on failure. */
 namespace SparkModeConfig {
 
 inline bool parseOperationMode(const string &value, OperationMode &mode) {

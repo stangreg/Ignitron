@@ -297,6 +297,7 @@ void SparkDataControl::checkForUpdates() {
                 initializeAmpCache();
             }
         }
+        // Give foreground commands priority and never overlap current and cache reads.
         const SparkPresetPoller::Action action = presetControl_.pollMissingHWPresets(
             millis(), processAction() && ampCacheValidated_, communication_.outgoingIdle() &&
                 !currentPresetRequestPending_ && !currentPresetRequestDeferred_);
@@ -337,6 +338,7 @@ void SparkDataControl::processSparkData(ByteVector &blk) {
             communication_.event().type() == MSG_TYPE_PRESET;
         const bool currentResponse = presetResponse && currentPresetRequestNumberValid_ &&
             communication_.event().number() == currentPresetRequestNumber_;
+        // A late current-preset response must not undo a newer preset selection.
         const bool staleCurrentResponse = presetResponse &&
             staleCurrentPresetRequests_.test(communication_.event().number());
         if (retCode == MSG_PROCESS_RES_COMPLETE && currentPresetRequestNumberValid_ &&

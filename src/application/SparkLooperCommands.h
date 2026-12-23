@@ -3,12 +3,19 @@
 
 #include "SparkLooperControl.h"
 
+/**
+ * @brief Sequences looper actions against SparkLooperControl state.
+ *
+ * The caller supplies a sender accepting Request and returning success.
+ * Recording may be deferred until the count-in reaches the next bar.
+ */
 class SparkLooperCommands {
 public:
     enum Action {
         STOP_ALL, STOP_PLAYING, PLAY, RECORD, DUB, RETRY, STOP_RECORD, UNDO,
         REDO, DELETE_ALL, STOP_RECORD_AND_PLAY, PLAY_STOP, REC_DUB, UNDO_REDO
     };
+    /** A looper command or a request for updated status. */
     struct Request {
         bool status;
         LooperCommand command;
@@ -16,6 +23,7 @@ public:
 
     explicit SparkLooperCommands(SparkLooperControl &looper) : looper_(looper) {}
 
+    /** Execute an action, possibly sending multiple requests. */
     template <typename Sender>
     bool execute(Action action, Sender send) {
         switch (action) {
@@ -107,6 +115,7 @@ public:
         return false;
     }
 
+    /** Send a pending recording command once the count-in is complete. */
     template <typename Sender>
     void tick(Sender send) {
         if (recordPending_ && looper_.currentBar() != 0) {

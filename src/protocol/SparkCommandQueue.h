@@ -4,12 +4,20 @@
 #include "../shared/SparkTypes.h"
 #include <deque>
 
+/**
+ * @brief Bounded FIFO of outgoing Spark commands and their ACK state.
+ *
+ * Multi-block commands wait for matching ACKs after each block, including
+ * the final block. A failed send clears all queued commands. This class is not
+ * synchronized; the session owns it on the application thread.
+ */
 class SparkCommandQueue {
 public:
     static constexpr size_t MAX_COMMANDS = 32;
     static constexpr size_t MAX_BYTES = 16384;
     static constexpr uint32_t ACK_TIMEOUT_MS = 10000;
 
+    /** Reject empty commands or commands exceeding the byte/command limits. */
     bool enqueue(const vector<CmdData> &command) {
         if (command.empty() || commands_.size() >= MAX_COMMANDS) return false;
         size_t bytes = 0;
@@ -23,6 +31,7 @@ public:
         return true;
     }
 
+    /** Send ready blocks until the queue is empty, waiting for ACK, or fails. */
     template <typename Sender>
     bool pump(uint32_t now, Sender send) {
         while (!waiting_ && !commands_.empty()) {
@@ -42,6 +51,7 @@ public:
         return true;
     }
 
+    /** Accept only an ACK matching the current message and expected block stage. */
     bool acceptAck(const AckData &ack) {
         if (!waiting_ || commands_.empty()) return false;
         const auto &command = commands_.front();

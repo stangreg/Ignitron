@@ -39,6 +39,13 @@ enum PresetDeleteResult {
 using namespace std;
 using ByteVector = vector<byte>;
 
+/**
+ * @brief Stores custom preset indexes and a per-amp hardware-preset cache.
+ *
+ * List updates use backups and a recovery marker. The referenced storage and
+ * amp serial number must outlive the repository; the serial is used when
+ * resolving hardware cache filenames.
+ */
 class SparkPresetRepository {
 
 private:
@@ -77,17 +84,29 @@ public:
     int &numberOfHWBanks() { return numberOfHWBanks_; }
     const int numberOfHWPresets() const { return numberOfHWPresets_; }
 
+    /** Invalidate cached hardware presets whose checksums do not match. */
     void validateChecksums(vector<byte> checksums);
+    /** Read a preset; bank zero addresses the hardware cache. */
     Preset getPreset(int bank, int preset);
     bool hasCustomPreset(int bank, int preset) const;
     int numberOfCustomPresets() const;
     pair<int, int> getBankPresetNumFromUUID(string uuid);
     const int getNumberOfBanks() const;
     Preset getPresetFromJson(char *json);
+    /**
+     * Store a preset and update the indexes.
+     * @param newPreset Preset to store.
+     * @param bnk Requested 1-based custom bank.
+     * @param pre Requested 1-based slot; empty slots append to the list.
+     * @param storedAt Optional destination for the actual bank and slot.
+     * @return A result indicating success or the type of storage failure.
+     */
     PresetStoreResult storePreset(Preset newPreset, int bnk, int pre,
                                   pair<int, int> *storedAt = nullptr);
+    /** Delete a preset and compact the list; keep files still referenced. */
     PresetDeleteResult deletePreset(int bnk, int pre);
 
+    /** Persist a 0-based hardware cache entry for the current amp, then update it in memory. */
     void insertHWPreset(int number, const Preset &preset);
     string processFilename(string filename, const Preset &preset, bool overwrite = false);
     Preset readPresetFromFile(string filename);

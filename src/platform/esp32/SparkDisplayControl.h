@@ -24,6 +24,12 @@
 
 using namespace std;
 
+/**
+ * @brief Renders display snapshots on the configured OLED driver.
+ *
+ * update() returns feedback events for the sketch to apply to the application
+ * instead of modifying application controllers directly.
+ */
 class SparkDisplayControl {
 public:
     SparkDisplayControl();

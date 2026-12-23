@@ -15,13 +15,22 @@
 
 using namespace std;
 
+/**
+ * @brief Configures ButtonFever callbacks and emits translated button events.
+ *
+ * The sketch registers an event handler and polls buttons from the main loop.
+ * Button bindings depend on the operation mode and submode.
+ */
 class SparkButtonHandler {
 public:
     SparkButtonHandler();
     virtual ~SparkButtonHandler();
 
+    /** Poll ButtonFever and dispatch any detected button events. */
     void readButtons();
+    /** Determine the boot mode from buttons held during startup. */
     OperationMode checkBootOperationMode();
+    /** Select mode-specific button handlers. */
     static void configureButtons(OperationMode mode, SubMode subMode);
     static void setEventHandler(void (*handler)(const SparkButtonEvent &)) { eventHandler_ = handler; }
 

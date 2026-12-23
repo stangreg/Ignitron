@@ -1,3 +1,7 @@
+/** @file
+ *  @brief Composes ESP32 adapters and drives the Ignitron application loop.
+ */
+
 #define CONFIG_LITTLEFS_SPIFFS_COMPAT
 
 #include <Arduino.h>
@@ -97,6 +101,7 @@ void handleButtonEvent(const SparkButtonEvent &event) {
 //
 /////////////////////////////////////////////////////////
 
+/** Mount storage, wire input and initialize the selected operating mode. */
 void setup() {
 
     Serial.begin(115200);
@@ -133,6 +138,7 @@ void setup() {
     Serial.println("Initialization done.");
 }
 
+/** Service connection, application actions and presentation cooperatively. */
 void loop() {
     if (!filesystemReady) {
         delay(1000);

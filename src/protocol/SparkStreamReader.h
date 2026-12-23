@@ -21,6 +21,7 @@
 using namespace std;
 using ByteVector = vector<byte>;
 
+/** @brief Result of processing a Spark protocol block. */
 enum MessageProcessStatus {
     MSG_PROCESS_RES_COMPLETE,
     MSG_PROCESS_RES_INCOMPLETE,
@@ -28,6 +29,12 @@ enum MessageProcessStatus {
     MSG_PROCESS_RES_INVALID
 };
 
+/**
+ * @brief Reassembles and decodes Spark blocks from an amp or app.
+ *
+ * Parsed state is exposed as a reusable SparkProtocolEvent. The reader also
+ * identifies required acknowledgments and reports malformed input.
+ */
 class SparkStreamReader {
     // Parser for Spark messages (from App or Amp)
     // -------------------------------------------
@@ -104,10 +111,15 @@ public:
 
     string getJson();
 
+    /** Return whether an ACK is needed, its sequence and its subcommand. */
     tuple<boolean, byte, byte> needsAck(const ByteVector &block);
+    /** Process a block, returning incomplete, complete, request or invalid. */
     MessageProcessStatus processBlock(ByteVector &block);
+    /** Access the current decoded event; it is reused for later messages. */
     SparkProtocolEvent &event() { return event_; }
+    /** Consume one decoded acknowledgment from the current event. */
     AckData takeAck();
+    /** Discard partial input and decoded event state. */
     void clearMessageBuffer();
 };
 
